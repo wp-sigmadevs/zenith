@@ -14,13 +14,14 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use ui::prelude::*;
 use ui::utils::format_number_with_commas;
 use ui::{Color, IconName, Label, LabelCommon};
-use util::ResultExt as _;
+use util::{ResultExt as _, truncate_and_remove_front, truncate_and_trailoff};
 use workspace::dock::{DockPosition, Panel, PanelEvent, RailsActive, zenith_panel_menu};
 use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
     Badge, EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _,
     Pill, Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZBanner, ZButton, ZButtonVariant,
-    tokens as T, tool_chevron, tool_columns, tool_row, tool_skeleton,
+    ZTooltip, tokens as T, tool_chevron, tool_columns, tool_row, tool_row_muted, tool_skeleton,
+    visible_text,
 };
 
 use super::{AppRoute, AppRouterKind, ComponentBoundary, NextApp, NextJsIndex, NextJsSettings};
@@ -190,6 +191,38 @@ fn display_url(url_path: &str) -> String {
     shown
 }
 
+/// Gives apps of one label, as in two workspace folders, as many parent folders as tells them
+/// apart.
+fn tell_apart(apps: &mut [(PathBuf, String)]) {
+    loop {
+        // Each label's first folder, and whether another one has it too. One folder can be listed
+        // twice, through two nested workspace folders: no parent tells it from itself.
+        let mut uses: HashMap<String, (PathBuf, bool)> = HashMap::new();
+        for (dir, label) in apps.iter().filter(|(_, label)| !label.is_empty()) {
+            let (first, shared) = uses
+                .entry(label.clone())
+                .or_insert_with(|| (dir.clone(), false));
+            *shared |= first != dir;
+        }
+        let mut longer = false;
+        for (dir, label) in apps.iter_mut() {
+            if !uses.get(label.as_str()).is_some_and(|(_, shared)| *shared) {
+                continue;
+            }
+            let wanted = Path::new(label.as_str()).components().count() + 1;
+            let Some(skip) = dir.components().count().checked_sub(wanted) else {
+                continue;
+            };
+            let path: PathBuf = dir.components().skip(skip).collect();
+            *label = path.to_string_lossy().replace('\\', "/");
+            longer = true;
+        }
+        if !longer {
+            break;
+        }
+    }
+}
+
 /// The app that holds `path`, the deepest one first; `apps.len()` when none does.
 fn app_of(apps: &[(PathBuf, String)], path: &Path) -> usize {
     apps.iter()
@@ -296,7 +329,7 @@ impl Listing {
         let versioned = apps.iter().any(|app| app.version.is_some());
         // Two folders of a workspace can each be an app at their root: name them by folder.
         let roots = apps.iter().filter(|app| app.name.is_empty()).count();
-        let apps: Vec<(PathBuf, String)> = apps
+        let mut apps: Vec<(PathBuf, String)> = apps
             .into_iter()
             .map(|app| {
                 let label = if app.name.is_empty() && roots > 1 {
@@ -307,6 +340,7 @@ impl Listing {
                 (app.dir, label)
             })
             .collect();
+        tell_apart(&mut apps);
 
         let mut app_routes: Vec<(RouteText, AppRoute)> = app_routes
             .into_iter()
@@ -521,6 +555,9 @@ pub struct NextJsPanel {
     _filter_changed: Option<Subscription>,
     /// Made on the first render, as the field is.
     forward_focus: Option<Subscription>,
+    /// The colour each row's muted text was last drawn in.
+    #[cfg(test)]
+    quiet_colors: std::cell::RefCell<std::collections::HashMap<usize, Color>>,
 }
 
 impl NextJsPanel {
@@ -560,6 +597,8 @@ impl NextJsPanel {
             filter_field: None,
             _filter_changed: None,
             forward_focus: None,
+            #[cfg(test)]
+            quiet_colors: Default::default(),
         };
         // The index of a new panel is still empty, so this reads nothing of any size.
         panel.show(Listing::read(&panel.index));
@@ -1284,10 +1323,67 @@ impl NextJsPanel {
         badges
     }
 
+    /// The badges in the pieces that are shown whole or not at all: a handler's methods are one
+    /// piece, as a part of them would say that the others are not answered.
+    fn badge_units(&self, ix: usize) -> Vec<Vec<(SharedString, Tone, Option<IconName>)>> {
+        let route = &self.routes[self.rows[ix].route];
+        let mut units: Vec<_> = self
+            .badges(ix)
+            .into_iter()
+            .map(|badge| vec![badge])
+            .collect();
+        if route.kind == AppRouterKind::RouteHandler && !route.http_methods.is_empty() {
+            // The methods stand just before the closing API badge.
+            let end = units.len().saturating_sub(1);
+            let start = end.saturating_sub(route.http_methods.len());
+            let methods = units.drain(start..end).flatten().collect();
+            units.insert(start, methods);
+        }
+        units
+    }
+
+    /// What a route's row says on hover: all that a narrow panel may cut or hide.
+    fn row_tooltip(&self, ix: usize) -> String {
+        let row = &self.rows[ix];
+        let route = &self.routes[row.route];
+        let text = &self.texts[row.route];
+        let mut parts = vec![tooltip_part(&text.shown_url)];
+        if row.part != Part::Boundaries {
+            if !route.http_methods.is_empty() {
+                parts.push(tooltip_part(&route.http_methods.join(" ")));
+            }
+            // Only what stands beside the file: one higher up covers it too, so nothing is
+            // said to be missing.
+            let beside = [
+                (row.beside.loading, "loading"),
+                (row.beside.error, "error boundary"),
+                (row.beside.layout, "layout"),
+            ];
+            parts.extend(
+                beside
+                    .into_iter()
+                    .filter(|(present, _)| *present)
+                    .map(|(_, name)| name.to_string()),
+            );
+        }
+        // The file's name is at the end, so a long path loses its start.
+        parts.push(truncate_and_remove_front(
+            &visible_text(&text.app_path),
+            TOOLTIP_PART,
+        ));
+        parts.join(" \u{b7} ")
+    }
+
     /// A server action: its name, then where it is.
     fn render_action_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let action = &self.actions[self.rows[ix].route];
         let selected = self.selected == Some(ix);
+        let quiet = || {
+            let color = tool_row_muted(selected, cx);
+            #[cfg(test)]
+            self.quiet_colors.borrow_mut().insert(ix, color);
+            color
+        };
         tool_row(self.row_id(ix), selected, cx)
             .pl(px(20.))
             .pr(px(10.))
@@ -1321,7 +1417,7 @@ impl NextJsPanel {
                 h_flex().flex_1().min_w_0().justify_end().child(
                     Label::new(format!("{}:{}", action.shown, action.line))
                         .size(LabelSize::Custom(T::FS_SMALL))
-                        .color(Color::Muted)
+                        .color(quiet())
                         .buffer_font(cx)
                         .truncate_start(),
                 ),
@@ -1366,6 +1462,28 @@ impl NextJsPanel {
                 .child(Badge::new(label, tone).icon(icon))
         });
         let badge_height = rems(18. / 16.);
+        let badge_element = move |(label, tone, icon): (SharedString, Tone, Option<IconName>)| {
+            let selector = format!("zenith-nextjs-badge-{ix}-{label}");
+            let badge = Badge::new(label, tone);
+            div().debug_selector(move || selector).child(match icon {
+                Some(icon) => badge.icon(icon),
+                None => badge,
+            })
+        };
+        let mut units = self.badge_units(ix);
+        // A handler's kind stays when a narrow panel clips the badges before it.
+        let api = if self.routes[row.route].kind == AppRouterKind::RouteHandler {
+            units.pop()
+        } else {
+            None
+        };
+        let muted = || {
+            let color = tool_row_muted(selected, cx);
+            #[cfg(test)]
+            self.quiet_colors.borrow_mut().insert(ix, color);
+            color
+        };
+        let tooltip = self.row_tooltip(ix);
         tool_row(self.row_id(ix), selected, cx)
             .pl(px(8. + 16. * row.depth as f32))
             .pr(px(10.))
@@ -1381,30 +1499,43 @@ impl NextJsPanel {
             })
             .when(selected, |element| element.aria_active_descendant())
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            // A narrow panel cuts the address and hides badges: the tooltip has them.
+            .tooltip(ZTooltip::text(tooltip))
             .child(chevron)
             .child(
-                // A share of the row that the badges cannot take, plus whatever they leave.
+                // As wide as its text and never under a share of the row, plus what the badges
+                // leave.
                 h_flex()
-                    .flex_basis(gpui::relative(0.35))
                     .flex_grow(1.)
-                    .flex_shrink_0()
-                    .min_w_0()
+                    .flex_shrink(1.)
+                    .min_w(gpui::relative(0.35))
                     .overflow_hidden()
                     .gap(px(6.))
                     .debug_selector(move || format!("zenith-nextjs-name-{ix}"))
                     .child(
-                        div().min_w_0().child(
-                            Label::new(name)
-                                .size(LabelSize::Custom(T::FS_BASE))
-                                .buffer_font(cx)
-                                .truncate(),
-                        ),
+                        div()
+                            .min_w_0()
+                            .debug_selector(move || format!("zenith-nextjs-url-{ix}"))
+                            .child(
+                                Label::new(name)
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .buffer_font(cx)
+                                    .truncate(),
+                            ),
                     )
                     .when(!group.is_empty(), |element| {
                         element.child(
-                            Label::new(group)
-                                .size(LabelSize::Custom(T::FS_PILL))
-                                .color(Color::Muted),
+                            // Gives its room up long before the name does.
+                            div()
+                                .min_w_0()
+                                .flex_shrink(1000.)
+                                .debug_selector(move || format!("zenith-nextjs-group-{ix}"))
+                                .child(
+                                    Label::new(group)
+                                        .size(LabelSize::Custom(T::FS_PILL))
+                                        .color(muted())
+                                        .truncate(),
+                                ),
                         )
                     }),
             )
@@ -1417,6 +1548,8 @@ impl NextJsPanel {
                     .flex_wrap()
                     .content_start()
                     .h(badge_height)
+                    // The badges give their room up long before the name does.
+                    .flex_shrink(1000.)
                     .min_w_0()
                     .overflow_hidden()
                     // Takes back the row's gap: each badge brings its own.
@@ -1424,21 +1557,17 @@ impl NextJsPanel {
                     .debug_selector(move || format!("zenith-nextjs-badges-{ix}"))
                     // The empty first item lets even the first badge wrap.
                     .child(div().w_0().h(badge_height))
-                    .children(
-                        self.badges(ix)
-                            .into_iter()
-                            .rev()
-                            .map(|(label, tone, icon)| {
-                                let selector = format!("zenith-nextjs-badge-{ix}-{label}");
-                                let badge = Badge::new(label, tone);
-                                div().flex_none().pl(px(6.)).child(
-                                    div().debug_selector(move || selector).child(match icon {
-                                        Some(icon) => badge.icon(icon),
-                                        None => badge,
-                                    }),
-                                )
-                            }),
-                    ),
+                    .children(units.into_iter().rev().map(|unit| {
+                        h_flex().flex_none().children(
+                            unit.into_iter()
+                                .map(|badge| div().pl(px(6.)).child(badge_element(badge))),
+                        )
+                    })),
+            )
+            .children(
+                api.into_iter()
+                    .flatten()
+                    .map(|badge| div().flex_none().child(badge_element(badge))),
             )
             .children(runs_on)
             .into_any_element()
@@ -1534,6 +1663,13 @@ impl NextJsPanel {
             }
         })
     }
+}
+
+/// How much of one piece of a project's text a tooltip says.
+const TOOLTIP_PART: usize = 200;
+
+fn tooltip_part(text: &str) -> String {
+    truncate_and_trailoff(&visible_text(text), TOOLTIP_PART)
 }
 
 fn format_number(count: usize) -> String {
@@ -1633,11 +1769,18 @@ impl NextJsPanel {
                     ),
             );
         }
-        div()
+        let card = div()
             .id("nextjs-empty-card")
             .role(Role::Status)
             .aria_label(spoken)
-            .child(card)
+            .debug_selector(|| "zenith-nextjs-empty-card".into())
+            .child(card);
+        // In the middle of the panel; it scrolls where the panel is too low for it.
+        div()
+            .id("nextjs-empty-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(v_flex().min_h_full().justify_center().child(card))
             .into_any_element()
     }
 
@@ -1940,7 +2083,15 @@ impl Render for NextJsPanel {
                 Some(version) => format!("next {version} · {count}"),
                 None => count,
             };
-            ToolFooter::new(text).hint(["⏎"], "open file")
+            // First, so that a narrow panel does not cut it away.
+            let text = match self.notes.unread {
+                0 => text,
+                1 => format!("1 file unread · {text}"),
+                unread => format!("{} files unread · {text}", format_number(unread)),
+            };
+            ToolFooter::new(text)
+                .warning(self.notes.unread > 0)
+                .hint(["⏎"], "open file")
         });
         v_flex()
             .id("nextjs-panel")
@@ -1992,6 +2143,7 @@ impl Render for NextJsPanel {
             .child(
                 v_flex()
                     .id("nextjs-list")
+                    .debug_selector(|| "zenith-nextjs-list".into())
                     .role(if bare { Role::Group } else { Role::Tree })
                     .aria_label("Next.js routes")
                     .track_focus(&self.list_focus)
@@ -3384,6 +3536,133 @@ mod tests {
         assert!(tree.contains("\"Next.js routes\""), "{tree}");
     }
 
+    /// The empty card alone in a window.
+    struct CardOnly(Entity<NextJsPanel>);
+
+    impl Render for CardOnly {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |panel, cx| panel.render_empty_card(cx))
+        }
+    }
+
+    /// Holds no asset, and notes each one asked for: an icon is only seen by the file it loads.
+    struct AskedAssets(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl gpui::AssetSource for AskedAssets {
+        fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(path.to_string());
+            Ok(None)
+        }
+
+        fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_empty_card_has_the_next_js_mark() {
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let mut cx = gpui::HeadlessAppContext::with_asset_source(
+            Arc::new(gpui::NoopTextSystem),
+            Arc::new(AskedAssets(asked.clone())),
+        );
+        let window = cx
+            .open_window(gpui::size(px(400.), px(400.)), |_, cx| {
+                settings::init(cx);
+                theme_settings::init(theme::LoadThemes::JustBase, cx);
+                let panel =
+                    cx.new(|cx| NextJsPanel::new(WeakEntity::new_invalid(), Arc::default(), cx));
+                cx.new(|_| CardOnly(panel))
+            })
+            .expect("a window");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .expect("drawn");
+        let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+        // Once a frame, and no other icon.
+        let mark = IconName::ZenithNext.path().to_string();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|path| *path == mark),
+            "{asked:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn apps_in_folders_of_one_name_are_told_apart(cx: &mut App) {
+        let index = index_with(vec![
+            page_below("/x/one/web", "/", "page.tsx"),
+            page_below("/x/two/web", "/", "page.tsx"),
+            page_below("/x/admin", "/", "page.tsx"),
+            page_below("/y/site/apps/docs", "/", "page.tsx"),
+            page_below("/z/site/apps/docs", "/", "page.tsx"),
+        ]);
+        {
+            let mut index = index.write().unwrap();
+            for root in ["/x/one/web", "/x/two/web", "/x/admin"] {
+                index.set_apps(Path::new(root), vec![next_app(root, "", None)]);
+            }
+            for root in ["/y/site", "/z/site"] {
+                index.set_apps(
+                    Path::new(root),
+                    vec![next_app(&format!("{root}/apps/docs"), "apps/docs", None)],
+                );
+            }
+        }
+        let panel = cx.new(|cx| NextJsPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.update(cx, |panel, _| {
+            assert_eq!(
+                heads(panel),
+                [
+                    "admin/app/ · App Router",
+                    "one/web/app/ · App Router",
+                    "two/web/app/ · App Router",
+                    "y/site/apps/docs/app/ · App Router",
+                    "z/site/apps/docs/app/ · App Router",
+                ]
+            );
+            assert_eq!(panel.row_label(1), "Page /, in one/web, page.tsx");
+        });
+    }
+
+    #[gpui::test]
+    fn one_app_reached_through_two_folders_keeps_its_short_name(cx: &mut App) {
+        let index = index_with(vec![page_below("/m/web", "/", "page.tsx")]);
+        {
+            let mut index = index.write().unwrap();
+            index.set_apps(
+                Path::new("/m"),
+                vec![next_app("/m", "", None), next_app("/m/web", "web", None)],
+            );
+            index.set_apps(Path::new("/m/web"), vec![next_app("/m/web", "", None)]);
+        }
+        let panel = cx.new(|cx| NextJsPanel::new(WeakEntity::new_invalid(), index.clone(), cx));
+        panel.update(cx, |panel, _| {
+            assert_eq!(heads(panel), ["web/app/ · App Router"]);
+        });
+
+        // The same folder twice and another of its name: two names, not three.
+        {
+            let mut index = index.write().unwrap();
+            index.set_apps(Path::new("/n/web"), vec![next_app("/n/web", "", None)]);
+        }
+        let other = page_below("/n/web", "/", "page.tsx");
+        index.write().unwrap().insert(other);
+        panel.update(cx, |panel, cx| {
+            panel.index_changed(cx);
+            // Apps come in the order of their folder below the workspace folder: the one
+            // reached as `web` of `/m` is last.
+            assert_eq!(
+                heads(panel),
+                ["n/web/app/ · App Router", "m/web/app/ · App Router"]
+            );
+        });
+    }
+
     #[gpui::test]
     fn the_rows_of_two_apps_say_whose_they_are(cx: &mut App) {
         let index = index_with(vec![
@@ -3517,6 +3796,330 @@ mod tests {
         // The panel is drawn there, without a title of its own.
         assert!(cx.debug_bounds("zenith-nextjs-chip-all").is_some());
         assert!(cx.debug_bounds("zenith-nextjs-header").is_none());
+    }
+
+    fn draw_at(fixture: &Fixture, width: f32, cx: &mut VisualTestContext) {
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.right_dock().update(cx, |dock, cx| {
+                dock.resize_panel_sizes(Some(px(width)), None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// Whether a badge shows in its row's box: whole or absent, never cut.
+    fn badge_shown(cx: &mut VisualTestContext, ix: usize, label: &str, width: f32) -> bool {
+        let outer: &'static str = Box::leak(format!("zenith-nextjs-badges-{ix}").into_boxed_str());
+        let badge: &'static str =
+            Box::leak(format!("zenith-nextjs-badge-{ix}-{label}").into_boxed_str());
+        let outer = cx.debug_bounds(outer).expect("badges");
+        cx.debug_bounds(badge).is_some_and(|inner| {
+            let slack = px(0.5);
+            let inside = inner.left() >= outer.left() - slack
+                && inner.right() <= outer.right() + slack
+                && inner.top() >= outer.top() - slack
+                && inner.bottom() <= outer.bottom() + slack;
+            assert!(
+                inside || inner.top() >= outer.bottom() - slack,
+                "{badge} cut at {width}: {inner:?} {outer:?}"
+            );
+            inside
+        })
+    }
+
+    #[gpui::test]
+    async fn the_method_badges_are_shown_all_or_none(cx: &mut TestAppContext) {
+        let routes = vec![route(
+            "/api/orders/:id",
+            AppRouterKind::RouteHandler,
+            "/p/app/api/orders/[id]/route.ts",
+            &["GET", "PATCH", "DELETE"],
+        )];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        for width in [240., 268., 300., 320., 340., 360., 400., 440., 475., 700.] {
+            draw_at(&fixture, width, cx);
+            let [get, patch, delete] =
+                ["GET", "PATCH", "DELETE"].map(|label| badge_shown(cx, 0, label, width));
+            assert!(
+                get == patch && patch == delete,
+                "at {width}: {get} {patch} {delete}"
+            );
+            if width >= 475. {
+                assert!(get, "there is room for the methods at {width}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn the_group_and_free_room_give_way_before_the_name(cx: &mut TestAppContext) {
+        let beside = |kind: AppRouterKind, file: &str| route("/pricing", kind, file, &[]);
+        let routes = vec![
+            page("/pricing", "/p/app/(marketing)/pricing/page.tsx"),
+            beside(
+                AppRouterKind::Loading,
+                "/p/app/(marketing)/pricing/loading.tsx",
+            ),
+            beside(AppRouterKind::Error, "/p/app/(marketing)/pricing/error.tsx"),
+            beside(
+                AppRouterKind::Layout,
+                "/p/app/(marketing)/pricing/layout.tsx",
+            ),
+            route("/", AppRouterKind::Error, "/p/app/error.tsx", &[]),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let page = page("/pricing", "/p/app/(marketing)/pricing/page.tsx");
+            let boundary = Some(ComponentBoundary::ServerComponent);
+            set_entry(
+                panel,
+                "/p/app/(marketing)/pricing/page.tsx",
+                crate::Indexed::App(page, boundary),
+            );
+            let error = route("/", AppRouterKind::Error, "/p/app/error.tsx", &[]);
+            let boundary = Some(ComponentBoundary::ClientComponent);
+            set_entry(
+                panel,
+                "/p/app/error.tsx",
+                crate::Indexed::App(error, boundary),
+            );
+            panel.index_changed(cx);
+        });
+        // The page's row, and the last line: `app/error.tsx` under the boundaries.
+        let last = fixture.panel.read_with(cx, |panel, _| {
+            panel
+                .rows
+                .iter()
+                .position(|row| {
+                    row.part == Part::Boundaries
+                        && panel.texts[row.route].app_path == "app/error.tsx"
+                })
+                .expect("the boundary line")
+        });
+        let last: &'static str = Box::leak(format!("zenith-nextjs-url-{last}").into_boxed_str());
+        let names = |cx: &mut VisualTestContext| {
+            ["zenith-nextjs-url-0", last]
+                .map(|selector| cx.debug_bounds(selector).expect(selector).size.width)
+        };
+        draw_at(&fixture, 900., cx);
+        let whole = names(cx);
+        for width in [268., 320., 475., 240.] {
+            draw_at(&fixture, width, cx);
+            assert_eq!(names(cx), whole, "a name is cut at {width}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_route_row_says_all_of_it_on_hover(cx: &mut TestAppContext) {
+        let routes = vec![
+            route(
+                "/api/orders",
+                AppRouterKind::RouteHandler,
+                "/p/app/api/orders/route.ts",
+                &["GET", "DELETE"],
+            ),
+            page("/shop", "/p/app/shop/page.tsx"),
+            route("/shop", AppRouterKind::Error, "/p/app/shop/error.tsx", &[]),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        focus_panel(&fixture, cx);
+        for (row, tooltip) in [
+            (
+                "zenith-nextjs-row-0",
+                "zenith-tooltip-/api/orders \u{b7} GET DELETE \u{b7} app/api/orders/route.ts",
+            ),
+            (
+                "zenith-nextjs-row-1",
+                "zenith-tooltip-/shop \u{b7} error boundary \u{b7} app/shop/page.tsx",
+            ),
+        ] {
+            draw_at(&fixture, 480., cx);
+            let at = cx.debug_bounds(row).expect(row).center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds(tooltip).is_some(), "{tooltip}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_tooltip_of_a_long_address_is_bounded(cx: &mut App) {
+        let long = "a".repeat(10_000);
+        let url = format!("/{long}");
+        let file = format!("/p/app/{long}/page.tsx");
+        let panel = panel_for(vec![page(&url, &file)], cx);
+        let tooltip = panel.read(cx).row_tooltip(0);
+        assert!(tooltip.chars().count() < 500, "{}", tooltip.len());
+        assert!(tooltip.ends_with("/page.tsx"), "the file name stays");
+    }
+
+    #[gpui::test]
+    async fn a_page_under_a_boundary_is_not_said_to_have_none(cx: &mut TestAppContext) {
+        let routes = vec![
+            route("/", AppRouterKind::Error, "/p/app/error.tsx", &[]),
+            page("/about", "/p/app/about/page.tsx"),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        focus_panel(&fixture, cx);
+        draw_at(&fixture, 480., cx);
+        let at = cx
+            .debug_bounds("zenith-nextjs-row-0")
+            .expect("row")
+            .center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("zenith-tooltip-/about \u{b7} app/about/page.tsx")
+                .is_some(),
+            "{}",
+            fixture.panel.read_with(cx, |panel, _| panel.row_tooltip(0))
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_tooltip_names_the_files_beside_the_page(cx: &mut App) {
+        let beside = |kind: AppRouterKind, file: &str| route("/shop", kind, file, &[]);
+        let panel = panel_for(
+            vec![
+                page("/shop", "/p/app/shop/page.tsx"),
+                beside(AppRouterKind::Loading, "/p/app/shop/loading.tsx"),
+                beside(AppRouterKind::Error, "/p/app/shop/error.tsx"),
+                beside(AppRouterKind::Layout, "/p/app/shop/layout.tsx"),
+            ],
+            cx,
+        );
+        assert_eq!(
+            panel.read(cx).row_tooltip(0),
+            "/shop \u{b7} loading \u{b7} error boundary \u{b7} layout \u{b7} app/shop/page.tsx"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_tooltip_shows_what_would_hide_or_reorder_text(cx: &mut App) {
+        let panel = panel_for(
+            vec![page(
+                "/a\u{202e}b\u{200b}c",
+                "/p/app/a\u{2066}b\u{2028}c/page.tsx",
+            )],
+            cx,
+        );
+        let tooltip = panel.read(cx).row_tooltip(0);
+        for hidden in ['\u{202e}', '\u{200b}', '\u{2066}', '\u{2028}'] {
+            assert!(!tooltip.contains(hidden), "{tooltip:?}");
+        }
+        assert!(tooltip.contains("\\u{202e}"), "{tooltip}");
+    }
+
+    #[gpui::test]
+    async fn a_handler_row_keeps_its_api_badge(cx: &mut TestAppContext) {
+        let routes = vec![route(
+            "/api/organisations/:organisation/orders/:order/notes",
+            AppRouterKind::RouteHandler,
+            "/p/app/api/route.ts",
+            &["GET", "DELETE"],
+        )];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        for width in [240., 268., 320., 475.] {
+            draw_at(&fixture, width, cx);
+            let row = cx.debug_bounds("zenith-nextjs-row-0").expect("row");
+            let api = cx.debug_bounds("zenith-nextjs-badge-0-API").expect("API");
+            assert!(
+                api.top() < row.top() + px(12.)
+                    && api.size.width > px(20.)
+                    && api.right() <= row.right(),
+                "at {width}: {api:?} in {row:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn unread_files_mark_the_footer_with_a_warning(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+        fixture.panel.update(cx, |panel, cx| {
+            set_entry(panel, "/p/app/broken/route.ts", crate::Indexed::Unread);
+            panel.index_changed(cx);
+        });
+        let tree = a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+        assert!(tree.contains("\"1 file unread \u{b7} 3 routes\""), "{tree}");
+        assert!(
+            tree.contains("Warning: the results are incomplete"),
+            "{tree}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_empty_card_is_in_the_middle(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("next.config.mjs"), "export default {}\n").unwrap();
+        let (fixture, cx) = fixture_with(Vec::new(), cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().set_apps(
+                dir.path(),
+                vec![NextApp {
+                    dir: dir.path().to_path_buf(),
+                    name: String::new(),
+                    version: Some("15.1".to_string()),
+                }],
+            );
+            panel.rebuild_in_background(cx);
+        });
+        cx.run_until_parked();
+        draw_a11y(cx);
+        let card = cx.debug_bounds("zenith-nextjs-empty-card").expect("card");
+        let list = cx.debug_bounds("zenith-nextjs-list").expect("list");
+        assert!(
+            (card.center().y - list.center().y).abs() < px(2.),
+            "{card:?} in {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn muted_text_on_the_selected_row_is_made_readable(cx: &mut TestAppContext) {
+        let routes = vec![page("/pricing", "/p/app/(marketing)/pricing/page.tsx")];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        focus_panel(&fixture, cx);
+        draw_a11y(cx);
+        fixture.panel.read_with(cx, |panel, _| {
+            let colors = panel.quiet_colors.borrow();
+            assert!(
+                matches!(colors.get(&0), Some(Color::Custom(_))),
+                "{colors:?}"
+            );
+        });
+        // A server action's line has its own muted text.
+        fixture.panel.update(cx, |panel, cx| {
+            let actions = vec![("save".to_string(), 3)];
+            set_entry(panel, "/p/actions.ts", crate::Indexed::Actions(actions));
+            panel.index_changed(cx);
+            panel.select(1, cx);
+        });
+        draw_a11y(cx);
+        fixture.panel.read_with(cx, |panel, _| {
+            let colors = panel.quiet_colors.borrow();
+            assert!(
+                matches!(colors.get(&1), Some(Color::Custom(_))),
+                "{colors:?}"
+            );
+        });
     }
 
     #[gpui::test]
