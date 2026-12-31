@@ -515,8 +515,7 @@ fn url_segments(url_path: &str) -> Vec<&str> {
 const LEFT_OUT_WHY: &str =
     "A limit was reached: 20,000 files per folder, or 100,000 routes and actions in all.";
 
-const ACTIONS_LEFT_OUT_WHY: &str =
-    "Some server actions are past a limit and are not listed.";
+const ACTIONS_LEFT_OUT_WHY: &str = "Some server actions are past a limit and are not listed.";
 
 pub struct NextJsPanel {
     /// The root's, so the panel counts as focused from every control in it.
