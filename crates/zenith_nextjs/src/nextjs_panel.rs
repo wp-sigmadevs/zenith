@@ -1,32 +1,37 @@
+use editor::Editor;
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
+    Action, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString,
+    Styled, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
+use language::Point;
+use settings::Settings as _;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use ui::prelude::*;
+use ui::utils::format_number_with_commas;
 use ui::{Color, IconName, Label, LabelCommon};
 use util::ResultExt as _;
-use workspace::dock::{DockPosition, Panel, PanelEvent};
+use workspace::dock::{DockPosition, Panel, PanelEvent, RailsActive, zenith_panel_menu};
 use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
-    Badge, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Pill, TextField,
-    Tone, ToolFooter, ToolWindowHeader, ZButton, ZButtonVariant, tokens as T, tool_chevron,
-    tool_columns, tool_row,
+    Badge, EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _,
+    Pill, Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZBanner, ZButton, ZButtonVariant,
+    tokens as T, tool_chevron, tool_columns, tool_row, tool_skeleton,
 };
 
-use super::{AppRoute, AppRouterKind, NextJsIndex};
+use super::{AppRoute, AppRouterKind, ComponentBoundary, NextApp, NextJsIndex, NextJsSettings};
+use crate::apps::CONFIG_FILES;
 
 gpui::actions!(
     zenith_nextjs,
     [
         /// Toggles focus on the Next.js panel.
         ToggleNextJsPanel,
-        /// Shows every App Router file in the Next.js panel.
+        /// Shows every route, server action and layout in the Next.js panel.
         ShowAllRoutes,
         /// Shows only the pages in the Next.js panel.
         ShowPages,
@@ -70,9 +75,26 @@ impl NextJsFilter {
 /// The panel's "Re-scan" button was pressed.
 pub struct RescanRequested;
 
+/// The folders that hold routes, from an app's folder.
+const ROUTE_FOLDERS: [&str; 4] = ["app", "src/app", "pages", "src/pages"];
+
+/// Widths of the names of the grey rows drawn while the first list is read (board 29).
+const SKELETON_WIDTHS: [Pixels; 9] = [
+    px(90.),
+    px(130.),
+    px(110.),
+    px(150.),
+    px(100.),
+    px(140.),
+    px(120.),
+    px(90.),
+    px(130.),
+];
+
 /// What the list needs of one route, worked out when the index changes.
 struct RouteText {
-    /// The file from its app folder on, as `app/about/page.tsx`.
+    /// The file from its app folder on, as `app/about/page.tsx`; after the app's folder when the
+    /// app is not the project's root.
     app_path: String,
     /// The route groups in its folders, as `(marketing)`; empty without one.
     group: String,
@@ -80,10 +102,21 @@ struct RouteText {
     slot: String,
     /// What the filter text is matched against, lowercased.
     search: String,
+    /// The address as drawn and spoken: see [`display_url`].
+    shown_url: String,
+    /// The app's place in [`Notes::apps`]; one past the end for a file of no known app.
+    app: usize,
+    /// Where a page or layout runs.
+    runs_on: Option<ComponentBoundary>,
 }
 
 impl RouteText {
-    fn new(route: &AppRoute) -> Self {
+    fn new(
+        route: &AppRoute,
+        apps: &[(PathBuf, String)],
+        boundary: Option<ComponentBoundary>,
+        app_router: bool,
+    ) -> Self {
         let relative = route
             .file_path
             .strip_prefix(&route.app_root)
@@ -92,6 +125,8 @@ impl RouteText {
             relative
                 .parent()
                 .into_iter()
+                // Groups and slots are App Router folders; `pages/` has neither.
+                .filter(|_| app_router)
                 .flat_map(Path::components)
                 .map(|part| part.as_os_str().to_string_lossy())
                 .filter(|part| keep(part))
@@ -105,14 +140,18 @@ impl RouteText {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|name| name == "src");
+        let app = app_of(apps, &route.file_path);
+        let label = app_label(apps, app);
         let app_path = format!(
-            "{}{}/{}",
+            "{label}{}{}{}/{}",
+            if label.is_empty() { "" } else { "/" },
             if below_src { "src/" } else { "" },
             file_name(&route.app_root),
             relative.to_string_lossy().replace('\\', "/")
         );
+        let shown_url = display_url(&route.url_path);
         let search = format!(
-            "{}\n{app_path}\n{}",
+            "{}\n{shown_url}\n{app_path}\n{}",
             route.url_path,
             route.http_methods.join(" ")
         )
@@ -122,7 +161,236 @@ impl RouteText {
             group,
             slot,
             search,
+            shown_url,
+            app,
+            runs_on: boundary.filter(|_| route.kind != AppRouterKind::RouteHandler),
         }
+    }
+}
+
+/// An address as the board writes it: a catch-all `*{slug}` as `*`, an optional one with its
+/// slash, `/*{slug}?`, as `{/*}`.
+fn display_url(url_path: &str) -> String {
+    let mut shown = String::with_capacity(url_path.len());
+    for segment in url_path.split('/').skip(1) {
+        match segment.strip_prefix("*{") {
+            Some(rest) if rest.ends_with("}?") => shown.push_str("{/*}"),
+            Some(rest) if rest.ends_with('}') => shown.push_str("/*"),
+            _ => {
+                shown.push('/');
+                shown.push_str(segment);
+            }
+        }
+    }
+    shown
+}
+
+/// The app that holds `path`, the deepest one first; `apps.len()` when none does.
+fn app_of(apps: &[(PathBuf, String)], path: &Path) -> usize {
+    apps.iter()
+        .enumerate()
+        .filter(|(_, (dir, _))| path.starts_with(dir))
+        .max_by_key(|(_, (dir, _))| dir.as_os_str().len())
+        .map_or(apps.len(), |(ix, _)| ix)
+}
+
+fn app_label(apps: &[(PathBuf, String)], app: usize) -> &str {
+    apps.get(app).map_or("", |(_, label)| label.as_str())
+}
+
+/// A file as it is named in the list: from the project's root, so two apps are told apart.
+fn shown_path(apps: &[(PathBuf, String)], path: &Path) -> String {
+    let shown = match apps.get(app_of(apps, path)) {
+        Some((dir, label)) => Path::new(label).join(path.strip_prefix(dir).unwrap_or(path)),
+        None => path.to_path_buf(),
+    };
+    shown.to_string_lossy().replace('\\', "/")
+}
+
+/// One server action as the list shows it.
+struct ActionText {
+    name: String,
+    file_path: PathBuf,
+    line: usize,
+    /// As `actions/cart.ts`.
+    shown: String,
+    /// What the filter text is matched against, lowercased.
+    search: String,
+}
+
+/// What the panel says about the project beside its lines.
+#[derive(Default)]
+struct Notes {
+    /// Each app's folder, with the name it has in heads and paths (empty for the root).
+    apps: Vec<(PathBuf, String)>,
+    /// The `next` version all apps ask for.
+    version: Option<String>,
+    /// Whether an app asks for a plain version of `next`, so its `package.json` names it.
+    versioned: bool,
+    /// Route files that could not be read, and the first of them.
+    unread: usize,
+    first_unread: Option<(PathBuf, String)>,
+    /// Looked for only when there is nothing to list.
+    has_route_folder: bool,
+    config: Option<(PathBuf, &'static str)>,
+}
+
+/// The index as the list needs it: copied while the lock is held, then sorted without it.
+struct Listing {
+    /// The App Router files, then the `pages/` routes.
+    routes: Vec<AppRoute>,
+    /// One per entry of `routes`.
+    texts: Vec<RouteText>,
+    app_route_count: usize,
+    actions: Vec<ActionText>,
+    pages: usize,
+    handlers: usize,
+    notes: Notes,
+}
+
+impl Listing {
+    fn read(index: &RwLock<NextJsIndex>) -> Self {
+        let index = read_index(index);
+        let with_boundary = |route: AppRoute| {
+            let boundary = index.boundary(&route.file_path);
+            (route, boundary)
+        };
+        let app_routes: Vec<_> = index
+            .routes_sorted()
+            .into_iter()
+            .map(with_boundary)
+            .collect();
+        let pages_routes: Vec<_> = index
+            .pages_routes_sorted()
+            .into_iter()
+            .map(|route| {
+                with_boundary(AppRoute {
+                    url_path: route.url_path,
+                    kind: if route.is_api {
+                        AppRouterKind::RouteHandler
+                    } else {
+                        AppRouterKind::Page
+                    },
+                    file_path: route.file_path,
+                    app_root: route.pages_root,
+                    is_dynamic: route.is_dynamic,
+                    dynamic_params: route.dynamic_params,
+                    // A Pages Router handler declares no method.
+                    http_methods: Vec::new(),
+                })
+            })
+            .collect();
+        let server_actions = index.server_actions_sorted();
+        let mut apps: Vec<NextApp> = index.apps().cloned().collect();
+        let version = index.next_version().map(str::to_string);
+        let unread = index.unread_count();
+        let first_unread = index.first_unread().map(Path::to_path_buf);
+        drop(index);
+
+        apps.sort_by(|a, b| (&a.name, &a.dir).cmp(&(&b.name, &b.dir)));
+        let versioned = apps.iter().any(|app| app.version.is_some());
+        // Two folders of a workspace can each be an app at their root: name them by folder.
+        let roots = apps.iter().filter(|app| app.name.is_empty()).count();
+        let apps: Vec<(PathBuf, String)> = apps
+            .into_iter()
+            .map(|app| {
+                let label = if app.name.is_empty() && roots > 1 {
+                    file_name(&app.dir)
+                } else {
+                    app.name
+                };
+                (app.dir, label)
+            })
+            .collect();
+
+        let mut app_routes: Vec<(RouteText, AppRoute)> = app_routes
+            .into_iter()
+            .map(|(route, boundary)| (RouteText::new(&route, &apps, boundary, true), route))
+            .collect();
+        // Cached: splitting the URL in a comparator would allocate on every comparison.
+        app_routes.sort_by_cached_key(|(text, route)| {
+            let segments: Vec<String> = url_segments(&route.url_path)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            // A slot has the URL of the page it is shown in: before that page, so that the page
+            // comes last and has the children.
+            let in_slot = text.slot.is_empty();
+            (
+                text.app,
+                route.app_root.clone(),
+                segments,
+                in_slot,
+                route.file_path.clone(),
+            )
+        });
+        let app_route_count = app_routes.len();
+        let mut pages_routes: Vec<(RouteText, AppRoute)> = pages_routes
+            .into_iter()
+            .map(|(route, boundary)| (RouteText::new(&route, &apps, boundary, false), route))
+            .collect();
+        // Stable: within an app they stay by URL and file.
+        pages_routes.sort_by_key(|(text, _)| text.app);
+        let (texts, routes): (Vec<RouteText>, Vec<AppRoute>) =
+            app_routes.into_iter().chain(pages_routes).unzip();
+
+        let actions = server_actions
+            .into_iter()
+            .map(|action| {
+                let shown = shown_path(&apps, &action.file_path);
+                ActionText {
+                    search: format!("{}\n{shown}", action.name).to_lowercase(),
+                    shown,
+                    name: action.name,
+                    file_path: action.file_path,
+                    line: action.line,
+                }
+            })
+            .collect();
+        let count = |kind: AppRouterKind| routes.iter().filter(|route| route.kind == kind).count();
+        let pages = count(AppRouterKind::Page);
+        let handlers = count(AppRouterKind::RouteHandler);
+        let first_unread = first_unread.map(|path| {
+            let shown = shown_path(&apps, &path);
+            (path, shown)
+        });
+        Self {
+            pages,
+            handlers,
+            routes,
+            texts,
+            app_route_count,
+            actions,
+            notes: Notes {
+                apps,
+                version,
+                versioned,
+                unread,
+                first_unread,
+                has_route_folder: false,
+                config: None,
+            },
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.routes.is_empty() && self.actions.is_empty() && self.notes.unread == 0
+    }
+
+    /// With nothing to list, what the empty card needs from the disk. Never on the main thread.
+    fn look_for_folders(&mut self) {
+        if !self.is_empty() {
+            return;
+        }
+        let dirs = || self.notes.apps.iter().map(|(dir, _)| dir);
+        self.notes.has_route_folder =
+            dirs().any(|dir| ROUTE_FOLDERS.iter().any(|name| dir.join(name).is_dir()));
+        self.notes.config = dirs().find_map(|dir| {
+            CONFIG_FILES.into_iter().find_map(|name| {
+                let path = dir.join(name);
+                path.is_file().then_some((path, name))
+            })
+        });
     }
 }
 
@@ -134,18 +402,53 @@ struct Beside {
     error: bool,
 }
 
-/// One selectable line: a page or route handler in the tree, or a file under "Layouts and
-/// boundaries".
+/// The part of the list a line belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The tree of an app's App Router.
+    App,
+    /// An app's `pages/` routes.
+    Pages,
+    Actions,
+    /// "Layouts and boundaries".
+    Boundaries,
+}
+
+/// One selectable line.
 pub(crate) struct Row {
-    /// Position in `routes`.
+    /// Position in `routes`; in `actions` for a server action.
     route: usize,
+    part: Part,
     depth: usize,
     /// `None` without children.
     expanded: Option<bool>,
     /// `false` for a line kept only because a line below it matches the filter text.
     matched: bool,
-    boundary: bool,
     beside: Beside,
+}
+
+impl Row {
+    /// A line outside the tree.
+    fn flat(route: usize, part: Part) -> Self {
+        Self {
+            route,
+            part,
+            depth: 0,
+            expanded: None,
+            matched: true,
+            beside: Beside::default(),
+        }
+    }
+}
+
+/// What the panel draws under its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The first list has not arrived.
+    Loading,
+    /// A Next.js app without a routes folder.
+    EmptyCard,
+    List,
 }
 
 /// One 24 px line of the list: a section head, or a line of `rows`.
@@ -172,20 +475,37 @@ pub struct NextJsPanel {
     pub(crate) index: Arc<RwLock<NextJsIndex>>,
     filter: NextJsFilter,
     workspace: WeakEntity<Workspace>,
-    /// Every file of the index, by app folder and then URL segments, so a route's children
-    /// follow it. Rebuilt when the index changes, not per frame.
+    /// Every App Router file of the index, by app and then URL segments, so a route's children
+    /// follow it, then the `pages/` routes. Rebuilt when the index changes, not per frame.
     routes: Vec<AppRoute>,
     /// One per entry of `routes`.
     texts: Vec<RouteText>,
+    /// How many of `routes` are App Router files.
+    app_route_count: usize,
+    actions: Vec<ActionText>,
     pages: usize,
     handlers: usize,
+    notes: Notes,
+    /// The first list has not arrived.
+    loading: bool,
+    /// The first listing of the project is done, so the next list is a complete one.
+    scanned: bool,
+    /// Builds the list off the main thread while the index keeps changing.
+    builder: Option<Task<()>>,
+    /// The index changed after the running build read it.
+    stale: bool,
+    /// Whether the last frame had no list, to catch the focus when the list goes.
+    was_bare: bool,
+    config_focus: FocusHandle,
+    open_unread_focus: FocusHandle,
+    rescan_unread_focus: FocusHandle,
     /// The selectable lines that pass the filter.
     pub(crate) rows: Vec<Row>,
     /// `rows` with the section heads between them.
     items: Vec<Item>,
     /// Where each line of `rows` is in `items`.
     item_of_row: Vec<usize>,
-    /// Folded routes, by app folder and URL.
+    /// Folded routes, by app router folder and URL: the app plus the address.
     collapsed: HashSet<(PathBuf, String)>,
     query: String,
     /// The keyboard-selected line of `rows`.
@@ -212,8 +532,19 @@ impl NextJsPanel {
             workspace,
             routes: Vec::new(),
             texts: Vec::new(),
+            app_route_count: 0,
+            actions: Vec::new(),
             pages: 0,
             handlers: 0,
+            notes: Notes::default(),
+            loading: false,
+            scanned: false,
+            builder: None,
+            stale: false,
+            was_bare: false,
+            config_focus: cx.focus_handle(),
+            open_unread_focus: cx.focus_handle(),
+            rescan_unread_focus: cx.focus_handle(),
             rows: Vec::new(),
             items: Vec::new(),
             item_of_row: Vec::new(),
@@ -225,47 +556,114 @@ impl NextJsPanel {
             _filter_changed: None,
             forward_focus: None,
         };
-        panel.reload();
+        // The index of a new panel is still empty, so this reads nothing of any size.
+        panel.show(Listing::read(&panel.index));
         panel
     }
 
-    /// The index changed (the indexer finished a round): take its routes again.
+    /// Takes the index's routes at once, as tests want them.
+    #[cfg(test)]
     pub(crate) fn index_changed(&mut self, cx: &mut Context<Self>) {
-        self.reload();
+        self.show(Listing::read(&self.index));
         cx.notify();
     }
 
-    fn reload(&mut self) {
-        let selected = self.selected_key();
-        let mut routes = read_index(&self.index).routes_sorted();
-        // Cached: splitting the URL in a comparator would allocate on every comparison.
-        routes.sort_by_cached_key(|route| {
-            let segments: Vec<String> = url_segments(&route.url_path)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            // A slot has the URL of the page it is shown in: before that page, so that the page
-            // comes last and has the children.
-            let in_slot = RouteText::new(route).slot.is_empty();
-            (
-                route.app_root.clone(),
-                segments,
-                in_slot,
-                route.file_path.clone(),
-            )
-        });
-        self.texts = routes.iter().map(RouteText::new).collect();
-        let count = |kind: AppRouterKind| routes.iter().filter(|route| route.kind == kind).count();
-        self.pages = count(AppRouterKind::Page);
-        self.handlers = count(AppRouterKind::RouteHandler);
-        self.routes = routes;
+    /// The index changed (the indexer finished a round): takes its routes again, off the main
+    /// thread. One build runs at a time; changes during it make one more.
+    pub(crate) fn rebuild_in_background(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        if self.builder.is_some() {
+            return;
+        }
+        self.builder = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some((index, complete))) = this.update(cx, |this, _| {
+                    if std::mem::take(&mut this.stale) {
+                        return Some((this.index.clone(), this.scanned));
+                    }
+                    // This task ends here, so it is let go, not cancelled.
+                    if let Some(builder) = this.builder.take() {
+                        builder.detach();
+                    }
+                    None
+                }) else {
+                    return;
+                };
+                let listing = cx
+                    .background_spawn(async move {
+                        let mut listing = Listing::read(&index);
+                        listing.look_for_folders();
+                        listing
+                    })
+                    .await;
+                let shown = this.update(cx, |this, cx| {
+                    this.loading &= !complete && listing.is_empty();
+                    this.show(listing);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shows_empty_card(&self) -> bool {
+        self.shown() == Shown::EmptyCard
+    }
+
+    /// The project's files are about to be listed for the first time.
+    pub(crate) fn start_loading(&mut self) {
+        self.loading = true;
+    }
+
+    /// The first listing is done: the loading state ends with the next list, even an empty one.
+    pub(crate) fn scan_finished(&mut self, cx: &mut Context<Self>) {
+        if self.loading && !self.scanned {
+            self.scanned = true;
+            self.rebuild_in_background(cx);
+        }
+    }
+
+    fn show(&mut self, listing: Listing) {
+        let selected = self.selected_line();
+        self.routes = listing.routes;
+        self.texts = listing.texts;
+        self.app_route_count = listing.app_route_count;
+        self.actions = listing.actions;
+        self.pages = listing.pages;
+        self.handlers = listing.handlers;
+        self.notes = listing.notes;
         self.build_rows(selected);
+    }
+
+    fn shown(&self) -> Shown {
+        let nothing = self.routes.is_empty() && self.actions.is_empty() && self.notes.unread == 0;
+        if nothing && self.loading {
+            Shown::Loading
+        } else if nothing && !self.notes.apps.is_empty() && !self.notes.has_route_folder {
+            // With no app left there is nothing to say about its folders.
+            Shown::EmptyCard
+        } else {
+            Shown::List
+        }
+    }
+
+    /// Server actions count as routes, as on the board.
+    fn total(&self) -> usize {
+        self.pages + self.handlers + self.actions.len()
     }
 
     pub fn set_filter(&mut self, filter: NextJsFilter, cx: &mut Context<Self>) {
         if self.filter != filter {
             self.filter = filter;
-            let selected = self.selected_key();
+            let selected = self.selected_line();
             self.build_rows(selected);
         }
         cx.notify();
@@ -273,18 +671,33 @@ impl NextJsPanel {
 
     fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
         if self.query != query {
-            let selected = self.selected_key();
+            let selected = self.selected_line();
             self.query = query.to_string();
             self.build_rows(selected);
             cx.notify();
         }
     }
 
-    /// Who the selected line is (its file, which only one line has), so the selection can
-    /// follow it when `rows` changes.
+    /// Who a line is: its file, and for a server action its name, which outlives a moved line.
+    fn line_key(&self, row: &Row) -> (&Path, &str) {
+        if row.part == Part::Actions {
+            let action = &self.actions[row.route];
+            (&action.file_path, &action.name)
+        } else {
+            (&self.routes[row.route].file_path, "")
+        }
+    }
+
+    /// The selected line's key, so the selection can follow it when `rows` changes.
+    fn selected_line(&self) -> Option<(PathBuf, String)> {
+        let (path, name) = self.line_key(self.rows.get(self.selected?)?);
+        Some((path.to_path_buf(), name.to_string()))
+    }
+
+    /// The selected line's file.
+    #[cfg(test)]
     fn selected_key(&self) -> Option<PathBuf> {
-        let row = self.rows.get(self.selected?)?;
-        Some(self.routes[row.route].file_path.clone())
+        Some(self.selected_line()?.0)
     }
 
     /// The pages and route handlers as a tree, in list order. A route's parents are the routes
@@ -314,7 +727,7 @@ impl NextJsPanel {
         let mut nodes: Vec<Node> = Vec::new();
         // The nodes above the current one, outermost first.
         let mut above: Vec<usize> = Vec::new();
-        for (ix, route) in self.routes.iter().enumerate() {
+        for (ix, route) in self.routes.iter().enumerate().take(self.app_route_count) {
             if !self.filter.lists(route.kind) {
                 continue;
             }
@@ -391,11 +804,11 @@ impl NextJsPanel {
             .filter(|(ix, _)| shown[*ix])
             .map(|(ix, node)| Row {
                 route: node.route,
+                part: Part::App,
                 depth: node.depth,
                 expanded: has_children[ix]
                     .then(|| !query.is_empty() || !self.collapsed.contains(&fold_key(node))),
                 matched: matched[ix],
-                boundary: false,
                 beside: self.routes[node.route]
                     .file_path
                     .parent()
@@ -405,47 +818,97 @@ impl NextJsPanel {
             .collect()
     }
 
+    /// The `pages/` routes the filter lets through, by app.
+    fn pages_rows(&self, query: &str) -> Vec<Row> {
+        self.routes
+            .iter()
+            .enumerate()
+            .skip(self.app_route_count)
+            .filter(|(ix, route)| {
+                self.filter.lists(route.kind) && self.texts[*ix].search.contains(query)
+            })
+            .map(|(ix, _)| Row::flat(ix, Part::Pages))
+            .collect()
+    }
+
+    /// The head above the first line of a part (of an app's part, for the two routers).
+    fn head(&self, part: Part, app: usize, rows: &[Row]) -> Item {
+        let count = || format_number(rows.iter().filter(|row| row.part == part).count());
+        let router = |folder: &str, router: &str| {
+            let label = app_label(&self.notes.apps, app);
+            let slash = if label.is_empty() { "" } else { "/" };
+            Item::Head {
+                text: format!(
+                    "{}{slash}{}/ · {}",
+                    label.to_uppercase(),
+                    folder.to_uppercase(),
+                    router.to_uppercase()
+                )
+                .into(),
+                spoken: format!("{label}{slash}{folder}/ · {router}").into(),
+            }
+        };
+        match part {
+            Part::App => router("app", "App Router"),
+            Part::Pages => router("pages", "Pages Router"),
+            Part::Actions => Item::Head {
+                text: format!("SERVER ACTIONS · {}", count()).into(),
+                spoken: format!("Server actions · {}", count()).into(),
+            },
+            Part::Boundaries => Item::Head {
+                text: format!("LAYOUTS AND BOUNDARIES · {}", count()).into(),
+                spoken: format!("Layouts and boundaries · {}", count()).into(),
+            },
+        }
+    }
+
     /// Rebuilds `rows`, then selects `selected` again: its own line, else (it is gone) the old
     /// position kept within the list, else (there was none) the first row, so Enter works on
     /// arrival. With filter text the selection is a match, not a parent kept for one.
-    fn build_rows(&mut self, selected: Option<PathBuf>) {
+    fn build_rows(&mut self, selected: Option<(PathBuf, String)>) {
         let query = self.query.to_lowercase();
-        let mut rows = self.tree_rows(&query);
-        let tree_len = rows.len();
+        // Each app's tree, then its `pages/` routes.
+        let mut rows = Vec::new();
+        let mut pages = self.pages_rows(&query).into_iter().peekable();
+        for row in self.tree_rows(&query) {
+            let app = self.texts[row.route].app;
+            while let Some(page) = pages.next_if(|page| self.texts[page.route].app < app) {
+                rows.push(page);
+            }
+            rows.push(row);
+        }
+        rows.extend(pages);
         if self.filter == NextJsFilter::All {
+            rows.extend(
+                self.actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, action)| action.search.contains(&query))
+                    .map(|(ix, _)| Row::flat(ix, Part::Actions)),
+            );
             rows.extend(
                 self.routes
                     .iter()
                     .enumerate()
+                    .take(self.app_route_count)
                     .filter(|(ix, route)| {
                         !self.filter.lists(route.kind) && self.texts[*ix].search.contains(&query)
                     })
-                    .map(|(ix, _)| Row {
-                        route: ix,
-                        depth: 0,
-                        expanded: None,
-                        matched: true,
-                        boundary: true,
-                        beside: Beside::default(),
-                    }),
+                    .map(|(ix, _)| Row::flat(ix, Part::Boundaries)),
             );
         }
 
         let mut items = Vec::new();
         let mut item_of_row = Vec::with_capacity(rows.len());
-        for ix in 0..rows.len() {
-            if ix == 0 && tree_len > 0 {
-                items.push(Item::Head {
-                    text: "APP/ · APP ROUTER".into(),
-                    spoken: "app/ · App Router".into(),
-                });
-            }
-            if ix == tree_len {
-                let count = rows.len() - tree_len;
-                items.push(Item::Head {
-                    text: format!("LAYOUTS AND BOUNDARIES · {count}").into(),
-                    spoken: format!("Layouts and boundaries · {count}").into(),
-                });
+        let mut headed = None;
+        for (ix, row) in rows.iter().enumerate() {
+            let app = match row.part {
+                Part::App | Part::Pages => self.texts[row.route].app,
+                Part::Actions | Part::Boundaries => 0,
+            };
+            if headed != Some((row.part, app)) {
+                headed = Some((row.part, app));
+                items.push(self.head(row.part, app, &rows));
             }
             item_of_row.push(items.len());
             items.push(Item::Row(ix));
@@ -453,9 +916,9 @@ impl NextJsPanel {
 
         let previous = self.selected;
         let mut next = selected
-            .and_then(|key| {
+            .and_then(|(file, name)| {
                 rows.iter()
-                    .position(|row| self.routes[row.route].file_path == key)
+                    .position(|row| self.line_key(row) == (file.as_path(), name.as_str()))
             })
             .or_else(|| {
                 let last = rows.len().checked_sub(1)?;
@@ -537,7 +1000,7 @@ impl NextJsPanel {
             self.collapsed.remove(&key)
         };
         if changed {
-            let selected = self.selected_key();
+            let selected = self.selected_line();
             self.build_rows(selected);
             cx.notify();
         }
@@ -620,48 +1083,132 @@ impl NextJsPanel {
         }
     }
 
-    /// Enter or click: opens the row's file at the top.
+    /// Enter or click: opens the row's file, a server action at its line.
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else {
             return;
         };
-        let path = self.routes[row.route].file_path.clone();
+        let (path, line) = if row.part == Part::Actions {
+            let action = &self.actions[row.route];
+            (action.file_path.clone(), Some(action.line))
+        } else {
+            (self.routes[row.route].file_path.clone(), None)
+        };
         self.select(ix, cx);
-        if let Some(workspace) = self.workspace.upgrade() {
-            workspace.update(cx, |workspace, cx| {
-                workspace
-                    .open_abs_path(path, OpenOptions::default(), window, cx)
-                    .detach_and_log_err(cx);
-            });
-        }
+        self.open(path, line, window, cx);
     }
 
-    /// A row's element id: the file is unique to the line, so two rows never share one.
+    /// Opens `path`, at the start of `line` (counted from 1) when there is one.
+    fn open(&self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut App) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let open = workspace.update(cx, |workspace, cx| {
+            workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+        });
+        let Some(line) = line else {
+            open.detach_and_log_err(cx);
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let Some(item) = open.await.log_err() else {
+                    return;
+                };
+                if let Some(editor) = item.downcast::<Editor>() {
+                    let row = u32::try_from(line.saturating_sub(1)).unwrap_or(u32::MAX);
+                    cx.update(|window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.go_to_singleton_buffer_point(Point::new(row, 0), window, cx)
+                        })
+                    })
+                    .log_err();
+                }
+            })
+            .detach();
+    }
+
+    /// "Open file": what stands under a route file's name can be a pipe or a device, and opening
+    /// one would never end, so only a regular file is opened.
+    fn open_unread(&self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let file = cx.background_spawn(async move {
+            std::fs::metadata(&path)
+                .is_ok_and(|metadata| metadata.is_file())
+                .then_some(path)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(path) = file.await {
+                this.update_in(cx, |this, window, cx| this.open(path, None, window, cx))
+                    .log_err();
+            }
+        })
+        .detach();
+    }
+
+    /// A row's element id: the file (with the line, for a server action) is unique to the line, so
+    /// two rows never share one.
     fn row_id(&self, ix: usize) -> SharedString {
-        let route = &self.routes[self.rows[ix].route];
-        format!("route-{}", route.file_path.display()).into()
+        let row = &self.rows[ix];
+        if row.part == Part::Actions {
+            let action = &self.actions[row.route];
+            return format!("action-{}:{}", action.file_path.display(), action.line).into();
+        }
+        format!("route-{}", self.routes[row.route].file_path.display()).into()
     }
 
     /// What assistive technology reads for a row; the selection is said in words, not only by
     /// the row's colour.
     fn row_label(&self, ix: usize) -> String {
-        let route = &self.routes[self.rows[ix].route];
-        let methods = if route.http_methods.is_empty() {
-            String::new()
-        } else {
-            format!(", methods {}", route.http_methods.join(" "))
-        };
+        let row = &self.rows[ix];
         let selected = if self.selected == Some(ix) {
             ", selected"
         } else {
             ""
         };
+        if row.part == Part::Actions {
+            let action = &self.actions[row.route];
+            return format!(
+                "Server action {}, {}, line {}{selected}",
+                action.name, action.shown, action.line
+            );
+        }
+        let route = &self.routes[row.route];
+        let methods = if route.http_methods.is_empty() {
+            String::new()
+        } else {
+            format!(", methods {}", route.http_methods.join(" "))
+        };
+        let runs_on = self
+            .runs_on(ix)
+            .map(|(_, _, _, spoken)| format!(", {spoken}"))
+            .unwrap_or_default();
+        // Two apps have the same addresses: with more than one, a row says whose it is.
+        let app = match app_label(&self.notes.apps, self.texts[row.route].app) {
+            label if self.notes.apps.len() > 1 && !label.is_empty() => format!(", in {label}"),
+            _ => String::new(),
+        };
         format!(
-            "{} {}{methods}, {}{selected}",
+            "{} {}{app}{methods}, {}{runs_on}{selected}",
             kind_name(route.kind),
-            route.url_path,
+            self.texts[row.route].shown_url,
             file_name(&route.file_path)
         )
+    }
+
+    /// The "Runs on" badge of a page or layout: its text, tone and icon, and what is spoken.
+    fn runs_on(&self, ix: usize) -> Option<(&'static str, Tone, IconName, &'static str)> {
+        let row = &self.rows[ix];
+        if row.part == Part::Actions {
+            return None;
+        }
+        Some(match self.texts[row.route].runs_on? {
+            ComponentBoundary::ClientComponent => {
+                ("CLIENT", Tone::Info, IconName::Screen, "Client Component")
+            }
+            ComponentBoundary::ServerComponent | ComponentBoundary::ServerAction => {
+                ("SERVER", Tone::Ok, IconName::Server, "Server Component")
+            }
+        })
     }
 
     /// What a row shows beyond its name: the route group and the badges of the files beside it,
@@ -669,7 +1216,7 @@ impl NextJsPanel {
     fn row_description(&self, ix: usize) -> Option<String> {
         let row = &self.rows[ix];
         let text = &self.texts[row.route];
-        if row.boundary {
+        if row.part == Part::Boundaries {
             return Some(text.app_path.clone());
         }
         let mut parts = Vec::new();
@@ -732,9 +1279,56 @@ impl NextJsPanel {
         badges
     }
 
+    /// A server action: its name, then where it is.
+    fn render_action_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let action = &self.actions[self.rows[ix].route];
+        let selected = self.selected == Some(ix);
+        tool_row(self.row_id(ix), selected, cx)
+            .pl(px(20.))
+            .pr(px(10.))
+            .role(Role::TreeItem)
+            .aria_level(1)
+            .aria_label(self.row_label(ix))
+            .when(selected, |element| element.aria_active_descendant())
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            .child(div().flex_none().w(px(12.)))
+            .child(
+                div().flex_none().child(
+                    Icon::new(IconName::BoltOutlined)
+                        .size(IconSize::XSmall)
+                        .color(Color::Accent),
+                ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(gpui::relative(0.6))
+                    .overflow_hidden()
+                    .debug_selector(move || format!("zenith-nextjs-name-{ix}"))
+                    .child(
+                        Label::new(action.name.clone())
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .buffer_font(cx)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                h_flex().flex_1().min_w_0().justify_end().child(
+                    Label::new(format!("{}:{}", action.shown, action.line))
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Muted)
+                        .buffer_font(cx)
+                        .truncate_start(),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
-        let route = &self.routes[row.route];
+        if row.part == Part::Actions {
+            return self.render_action_row(ix, cx);
+        }
         let text = &self.texts[row.route];
         let selected = self.selected == Some(ix);
         let expanded = row.expanded;
@@ -753,12 +1347,19 @@ impl NextJsPanel {
                 .into_any_element(),
             None => div().flex_none().w(px(12.)).into_any_element(),
         };
-        let (name, group) = if row.boundary {
+        let (name, group) = if row.part == Part::Boundaries {
             (text.app_path.clone(), String::new())
         } else {
             let named = [text.group.as_str(), text.slot.as_str()];
-            (route.url_path.clone(), named.join(" ").trim().to_string())
+            (text.shown_url.clone(), named.join(" ").trim().to_string())
         };
+        let runs_on = self.runs_on(ix).map(|(label, tone, icon, _)| {
+            // Stays when a narrow panel clips the badges before it.
+            div()
+                .flex_none()
+                .debug_selector(move || format!("zenith-nextjs-runs-on-{ix}"))
+                .child(Badge::new(label, tone).icon(icon))
+        });
         tool_row(self.row_id(ix), selected, cx)
             .pl(px(8. + 16. * row.depth as f32))
             .pr(px(10.))
@@ -813,6 +1414,7 @@ impl NextJsPanel {
                     }),
                 ),
             )
+            .children(runs_on)
             .into_any_element()
     }
 
@@ -896,8 +1498,8 @@ impl NextJsPanel {
         }
         Some(if !self.query.is_empty() {
             format!("No routes match \"{}\"", self.query).into()
-        } else if self.routes.is_empty() {
-            "No app/ folder found".into()
+        } else if self.routes.is_empty() && self.actions.is_empty() {
+            "No routes found".into()
         } else {
             match self.filter {
                 NextJsFilter::All => "No routes found".into(),
@@ -908,11 +1510,15 @@ impl NextJsPanel {
     }
 }
 
+fn format_number(count: usize) -> String {
+    format_number_with_commas(count as u128)
+}
+
 fn route_count_text(count: usize) -> String {
     if count == 1 {
         "1 route".to_string()
     } else {
-        format!("{count} routes")
+        format!("{} routes", format_number(count))
     }
 }
 
@@ -932,6 +1538,219 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|f| f.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+impl NextJsPanel {
+    /// Until the first list arrives (board 29, "Loading").
+    fn render_loading(&self, cx: &App) -> AnyElement {
+        let spoken = "Scanning app/ and pages/";
+        let code = |text: &'static str| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_BASE))
+                .buffer_font(cx)
+        };
+        let words = |text: &'static str| Label::new(text).size(LabelSize::Custom(T::FS_BASE));
+        v_flex()
+            .id("nextjs-loading")
+            .role(Role::Status)
+            .aria_label(spoken)
+            .debug_selector(|| "zenith-nextjs-loading".into())
+            .child(
+                h_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(Spinner::new(spoken).size(px(15.)))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .flex_wrap()
+                            .child(words("Scanning "))
+                            .child(code("app/"))
+                            .child(words(" and "))
+                            .child(code("pages/")),
+                    ),
+            )
+            .child(tool_skeleton("nextjs-skeleton", &SKELETON_WIDTHS))
+            .into_any_element()
+    }
+
+    /// A Next.js app without a routes folder (board 29, "Empty").
+    fn render_empty_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title = "No app/ or pages/ folder";
+        let config = self.notes.config.clone();
+        // Says `next` is in `package.json` only when that is what made this an app.
+        let found = match &config {
+            Some((_, name)) if !self.notes.versioned => Some(*name),
+            _ => (!self.notes.apps.is_empty()).then_some("next in package.json"),
+        };
+        let description = found.map(|found| {
+            format!("Found {found} but no routes directory. Create app/page.tsx to get started.")
+        });
+        let spoken = match &description {
+            Some(description) => format!("{title}. {description}"),
+            None => title.to_string(),
+        };
+        let mut card = EmptyState::new(IconName::Code, title).tool();
+        if let Some(description) = description {
+            card = card.description(description);
+        }
+        if let Some((path, name)) = config {
+            card = card.action(
+                div()
+                    .debug_selector(|| "zenith-nextjs-open-config".into())
+                    .child(
+                        ZButton::secondary("nextjs-open-config", format!("Open {name}"))
+                            .track_focus(&self.config_focus)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open(path.clone(), None, window, cx)
+                            })),
+                    ),
+            );
+        }
+        div()
+            .id("nextjs-empty-card")
+            .role(Role::Status)
+            .aria_label(spoken)
+            .child(card)
+            .into_any_element()
+    }
+
+    /// Route files that could not be read, above what was (board 29, "Error").
+    fn render_unread(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (path, shown) = self.notes.first_unread.clone()?;
+        let title = match self.notes.unread {
+            1 => "Could not read 1 route file".to_string(),
+            count => format!("Could not read {} route files", format_number(count)),
+        };
+        let others = match self.pages + self.handlers {
+            0 => String::new(),
+            1 => " Routes from 1 other file are shown.".to_string(),
+            count => format!(
+                " Routes from the other {} files are shown.",
+                format_number(count)
+            ),
+        };
+        let banner = ZBanner::new(
+            Tone::Error,
+            format!("{shown} could not be opened or is too large.{others}"),
+        )
+        .title(title)
+        .below()
+        .action(
+            ZButton::primary("nextjs-open-unread", "Open file")
+                .track_focus(&self.open_unread_focus)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_unread(path.clone(), window, cx)
+                })),
+        )
+        .action(
+            ZButton::secondary("nextjs-error-rescan", "Re-scan")
+                .icon(IconName::RotateCw)
+                .track_focus(&self.rescan_unread_focus)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(RescanRequested))),
+        );
+        Some(
+            v_flex()
+                .flex_none()
+                .debug_selector(|| "zenith-nextjs-unread".into())
+                .child(div().p(px(10.)).child(banner))
+                .child(
+                    h_flex()
+                        .id("nextjs-partial")
+                        .role(Role::Heading)
+                        .aria_label("Partial results")
+                        .h(T::H_ROW)
+                        .pl(px(12.))
+                        .text_size(T::FS_CAPS)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().colors().text_muted)
+                        .child("PARTIAL RESULTS"),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The filter field and Re-scan, then the chips; the chips wrap in a narrow panel.
+    fn render_controls(&self, filter_field: Entity<TextField>, cx: &mut Context<Self>) -> Div {
+        let chip = |selector: &'static str, chip: Pill| {
+            div().debug_selector(move || selector.into()).child(chip)
+        };
+        let all = self.chip(
+            "nextjs-filter-all",
+            format!("All {}", format_number(self.total())),
+            NextJsFilter::All,
+            cx,
+        );
+        let pages = self.chip(
+            "nextjs-filter-pages",
+            format!("Pages {}", format_number(self.pages)),
+            NextJsFilter::Pages,
+            cx,
+        );
+        let handlers = self.chip(
+            "nextjs-filter-apis",
+            format!("APIs {}", format_number(self.handlers)),
+            NextJsFilter::RouteHandlers,
+            cx,
+        );
+        v_flex()
+            .flex_none()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .pt(px(8.))
+                    .pb(px(6.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().child(filter_field))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "zenith-nextjs-rescan".into())
+                            .child(
+                                ZButton::icon_only(
+                                    "nextjs-rescan",
+                                    IconName::RotateCw,
+                                    "Re-scan",
+                                    ZButtonVariant::Ghost,
+                                )
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(RescanRequested))),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .pt(px(2.))
+                    .pb(px(8.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .child(chip("zenith-nextjs-chip-all", all))
+                    .child(chip("zenith-nextjs-chip-pages", pages))
+                    .child(chip("zenith-nextjs-chip-apis", handlers)),
+            )
+    }
+
+    /// The title, the options menu and hide. In the bottom dock the dock's tabs carry all three.
+    fn render_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let position = NextJsSettings::get_global(cx).dock;
+        if position == DockPosition::Bottom && cx.has_global::<RailsActive>() {
+            return None;
+        }
+        let mut header = ToolWindowHeader::new("nextjs-header", "Next.js")
+            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)));
+        if let Some(workspace) = self.workspace.upgrade() {
+            let dock = workspace.read(cx).dock_at_position(position);
+            header = header.menu(zenith_panel_menu(Arc::new(cx.entity()), dock.downgrade()));
+        }
+        Some(
+            div()
+                .debug_selector(|| "zenith-nextjs-header".into())
+                .child(header)
+                .into_any_element(),
+        )
+    }
 }
 
 impl Focusable for NextJsPanel {
@@ -957,23 +1776,42 @@ impl Panel for NextJsPanel {
         self.list_focus.clone()
     }
 
-    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
-        DockPosition::Right
+    fn position(&self, _window: &Window, cx: &App) -> DockPosition {
+        NextJsSettings::get_global(cx).dock
     }
 
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(
-            position,
-            DockPosition::Left | DockPosition::Right | DockPosition::Bottom
-        )
+    fn position_is_valid(&self, _: DockPosition) -> bool {
+        true
     }
 
     fn set_position(
         &mut self,
-        _position: DockPosition,
+        position: DockPosition,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        let workspace = self.workspace.clone();
+        // Deferred: the caller can be in the middle of updating the workspace, which holds the
+        // file system.
+        cx.defer(move |cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let fs = workspace.read(cx).app_state().fs.clone();
+            settings::update_settings_file(fs, cx, move |settings, _| {
+                let dock = match position {
+                    DockPosition::Left => settings::DockPosition::Left,
+                    DockPosition::Bottom => settings::DockPosition::Bottom,
+                    DockPosition::Right => settings::DockPosition::Right,
+                };
+                settings
+                    .zenith
+                    .get_or_insert_default()
+                    .nextjs
+                    .get_or_insert_default()
+                    .dock = Some(dock);
+            });
+        });
     }
 
     fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
@@ -1014,28 +1852,70 @@ impl Render for NextJsPanel {
             .filter(|_| self.filter_focused(window, cx))
             .map(|ix| self.row_label(ix).into());
         filter_field.update(cx, |field, cx| field.set_aria_description(spoken, cx));
-        let total = self.pages + self.handlers;
-        let list = match self.empty_text() {
-            Some(text) => div()
-                .id("nextjs-empty")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .p_2()
-                .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+        let shown = self.shown();
+        let bare = shown != Shown::List;
+        // A control that is not drawn any more hands the keyboard to the list, which always is.
+        let lost = (bare
+            && !self.was_bare
+            && self.focus_handle.contains_focused(window, cx)
+            && !self.list_focus.is_focused(window))
+            || (shown != Shown::EmptyCard && self.config_focus.is_focused(window))
+            || (self.notes.unread == 0
+                && (self.open_unread_focus.is_focused(window)
+                    || self.rescan_unread_focus.is_focused(window)));
+        self.was_bare = bare;
+        if lost {
+            window.focus(&self.list_focus, cx);
+        }
+        let content = match shown {
+            Shown::Loading => self.render_loading(cx),
+            Shown::EmptyCard => self.render_empty_card(cx),
+            Shown::List => match self.empty_text() {
+                Some(text) => div()
+                    .id("nextjs-empty")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .p_2()
+                    .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+                    .into_any_element(),
+                // Only the lines in view are built; an app can have thousands of files.
+                None => uniform_list(
+                    "nextjs-rows",
+                    self.items.len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range.map(|ix| this.render_item(ix, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll_handle)
+                .flex_1()
+                .py(px(4.))
                 .into_any_element(),
-            // Only the lines in view are built; an app can have thousands of files.
-            None => uniform_list(
-                "nextjs-rows",
-                self.items.len(),
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.map(|ix| this.render_item(ix, cx)).collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll_handle)
-            .flex_1()
-            .py(px(4.))
-            .into_any_element(),
+            },
         };
+        let header = self.render_header(cx);
+        let controls = (!bare).then(|| self.render_controls(filter_field, cx));
+        let unread = self.render_unread(cx);
+        let columns = (!bare).then(|| {
+            tool_columns(cx)
+                .child("ROUTE")
+                .child(div().flex_1())
+                .child("KIND")
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .w(px(64.))
+                        .justify_end()
+                        .child("RUNS ON"),
+                )
+        });
+        let footer = (!bare).then(|| {
+            let count = route_count_text(self.total());
+            let text = match &self.notes.version {
+                Some(version) => format!("next {version} · {count}"),
+                None => count,
+            };
+            ToolFooter::new(text).hint(["⏎"], "open file")
+        });
         v_flex()
             .id("nextjs-panel")
             .key_context("NextJsPanel")
@@ -1052,7 +1932,10 @@ impl Render for NextJsPanel {
             .on_action(cx.listener(|_, _: &FocusNextControl, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPreviousControl, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
-                if let Some(field) = &this.filter_field {
+                // The field is drawn only with the list.
+                if this.shown() == Shown::List
+                    && let Some(field) = &this.filter_field
+                {
                     window.focus(&field.focus_handle(cx), cx);
                 }
             }))
@@ -1076,82 +1959,23 @@ impl Render for NextJsPanel {
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
-            .child(
-                div()
-                    .debug_selector(|| "zenith-nextjs-header".into())
-                    .child(
-                        ToolWindowHeader::new("nextjs-header", "Next.js")
-                            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .pt(px(8.))
-                    .pb(px(6.))
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .child(div().flex_1().min_w_0().child(filter_field))
-                    .child(
-                        div()
-                            .flex_none()
-                            .debug_selector(|| "zenith-nextjs-rescan".into())
-                            .child(
-                                ZButton::icon_only(
-                                    "nextjs-rescan",
-                                    IconName::RotateCw,
-                                    "Re-scan",
-                                    ZButtonVariant::Ghost,
-                                )
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(RescanRequested))),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .pt(px(2.))
-                    .pb(px(8.))
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .child(self.chip(
-                        "nextjs-filter-all",
-                        format!("All {total}"),
-                        NextJsFilter::All,
-                        cx,
-                    ))
-                    .child(self.chip(
-                        "nextjs-filter-pages",
-                        format!("Pages {}", self.pages),
-                        NextJsFilter::Pages,
-                        cx,
-                    ))
-                    .child(self.chip(
-                        "nextjs-filter-apis",
-                        format!("APIs {}", self.handlers),
-                        NextJsFilter::RouteHandlers,
-                        cx,
-                    )),
-            )
-            .child(
-                tool_columns(cx)
-                    .child("ROUTE")
-                    .child(div().flex_1())
-                    .child("KIND"),
-            )
+            .children(header)
+            .children(controls)
+            .children(unread)
+            .children(columns)
             .child(
                 v_flex()
                     .id("nextjs-list")
-                    .role(Role::Tree)
-                    .aria_label("App Router routes")
+                    .role(if bare { Role::Group } else { Role::Tree })
+                    .aria_label("Next.js routes")
                     .track_focus(&self.list_focus)
                     .focus_ring_inset(cx)
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(list),
+                    .child(content),
             )
-            .child(ToolFooter::new(route_count_text(total)).hint(["⏎"], "open file"))
+            .children(footer)
     }
 }
 
@@ -2070,5 +2894,650 @@ mod tests {
         focus_panel(&fixture, cx);
         let name = cx.debug_bounds("zenith-nextjs-name-0").expect("name");
         assert!(name.size.width > px(300.), "{:?}", name.size.width);
+    }
+
+    fn next_app(dir: &str, name: &str, version: Option<&str>) -> NextApp {
+        NextApp {
+            dir: PathBuf::from(dir),
+            name: name.to_string(),
+            version: version.map(str::to_string),
+        }
+    }
+
+    fn page_below(app_dir: &str, url: &str, file: &str) -> AppRoute {
+        let mut route = page(url, &format!("{app_dir}/app/{file}"));
+        route.app_root = PathBuf::from(format!("{app_dir}/app"));
+        route
+    }
+
+    fn pages_route(url: &str, file: &str, is_api: bool) -> crate::Indexed {
+        crate::Indexed::Pages(crate::PagesRoute {
+            url_path: url.to_string(),
+            file_path: PathBuf::from(file),
+            pages_root: PathBuf::from("/p/pages"),
+            is_dynamic: false,
+            dynamic_params: Vec::new(),
+            is_api,
+        })
+    }
+
+    fn set_entry(panel: &NextJsPanel, file: &str, entry: crate::Indexed) {
+        panel.index.write().unwrap().set(PathBuf::from(file), entry);
+    }
+
+    #[gpui::test]
+    fn test_two_apps_with_one_address_are_two_sections(cx: &mut App) {
+        let index = index_with(vec![
+            page_below("/w/apps/web", "/", "page.tsx"),
+            page_below("/w/apps/web", "/about", "about/page.tsx"),
+            page_below("/w/apps/admin", "/", "page.tsx"),
+            page_below("/w/apps/admin", "/users", "users/page.tsx"),
+        ]);
+        index.write().unwrap().set_apps(
+            Path::new("/w"),
+            vec![
+                next_app("/w/apps/web", "apps/web", None),
+                next_app("/w/apps/admin", "apps/admin", None),
+            ],
+        );
+        let panel = cx.new(|cx| NextJsPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.update(cx, |panel, cx| {
+            assert_eq!(
+                heads(panel),
+                ["apps/admin/app/ · App Router", "apps/web/app/ · App Router"]
+            );
+            assert!(matches!(
+                &panel.items[0],
+                Item::Head { text, .. } if text.as_ref() == "APPS/ADMIN/APP/ · APP ROUTER"
+            ));
+            assert_eq!(
+                lines(panel),
+                [
+                    ("/".to_string(), 0),
+                    ("/users".to_string(), 1),
+                    ("/".to_string(), 0),
+                    ("/about".to_string(), 1),
+                ]
+            );
+            // Folding one app's "/" leaves the other's open.
+            panel.set_folded(0, true, cx);
+            assert_eq!(
+                lines(panel),
+                [
+                    ("/".to_string(), 0),
+                    ("/".to_string(), 0),
+                    ("/about".to_string(), 1),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn test_catch_all_addresses_are_written_as_on_the_board() {
+        assert_eq!(display_url("/"), "/");
+        assert_eq!(display_url("/blog/:id"), "/blog/:id");
+        assert_eq!(display_url("/shop/*{slug}"), "/shop/*");
+        assert_eq!(display_url("/shop/*{slug}?"), "/shop{/*}");
+        assert_eq!(display_url("/*{slug}?"), "{/*}");
+    }
+
+    #[gpui::test]
+    fn test_pages_and_layouts_say_where_they_run(cx: &mut App) {
+        let panel = panel_for(Vec::new(), cx);
+        panel.update(cx, |panel, cx| {
+            for (route, boundary) in [
+                (
+                    page("/*{slug}?", "/p/app/[[...slug]]/page.tsx"),
+                    ComponentBoundary::ClientComponent,
+                ),
+                (
+                    route("/", AppRouterKind::Layout, "/p/app/layout.tsx", &[]),
+                    ComponentBoundary::ServerComponent,
+                ),
+                (
+                    route(
+                        "/api",
+                        AppRouterKind::RouteHandler,
+                        "/p/app/api/route.ts",
+                        &[],
+                    ),
+                    ComponentBoundary::ServerComponent,
+                ),
+            ] {
+                let file = route.file_path.clone();
+                panel
+                    .index
+                    .write()
+                    .unwrap()
+                    .set(file, crate::Indexed::App(route, Some(boundary)));
+            }
+            panel.index_changed(cx);
+            // Rows: the catch-all page, /api, the layout.
+            assert_eq!(
+                panel.row_label(0),
+                "Page {/*}, page.tsx, Client Component, selected"
+            );
+            assert_eq!(panel.runs_on(0).map(|badge| badge.0), Some("CLIENT"));
+            assert_eq!(panel.row_label(1), "API route /api, route.ts");
+            assert!(panel.runs_on(1).is_none());
+            assert_eq!(panel.row_label(2), "Layout /, layout.tsx, Server Component");
+            assert_eq!(panel.runs_on(2).map(|badge| badge.0), Some("SERVER"));
+        });
+    }
+
+    #[gpui::test]
+    fn test_pages_routes_and_server_actions_have_their_own_sections(cx: &mut App) {
+        let panel = panel_for(vec![page("/", "/p/app/page.tsx")], cx);
+        panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .set_apps(Path::new("/p"), vec![next_app("/p", "", Some("15.1"))]);
+            set_entry(
+                panel,
+                "/p/pages/old.tsx",
+                pages_route("/old", "/p/pages/old.tsx", false),
+            );
+            set_entry(
+                panel,
+                "/p/pages/api/health.ts",
+                pages_route("/api/health", "/p/pages/api/health.ts", true),
+            );
+            set_entry(
+                panel,
+                "/p/actions/cart.ts",
+                crate::Indexed::Actions(vec![
+                    ("addToCart".to_string(), 8),
+                    ("removeFromCart".to_string(), 20),
+                ]),
+            );
+            panel.index_changed(cx);
+            assert_eq!(
+                heads(panel),
+                [
+                    "app/ · App Router",
+                    "pages/ · Pages Router",
+                    "Server actions · 2"
+                ]
+            );
+            assert_eq!(panel.rows.len(), 5);
+            assert_eq!(panel.row_label(1), "API route /api/health, health.ts");
+            assert_eq!(panel.row_label(2), "Page /old, old.tsx, Client Component");
+            assert_eq!(
+                panel.row_label(3),
+                "Server action addToCart, actions/cart.ts, line 8"
+            );
+            assert_eq!((panel.pages, panel.handlers, panel.total()), (2, 1, 5));
+            assert_eq!(panel.notes.version.as_deref(), Some("15.1"));
+            assert_eq!(route_count_text(1234), "1,234 routes");
+
+            // The selection stays on an action whose line moved.
+            panel.selected = Some(4);
+            set_entry(
+                panel,
+                "/p/actions/cart.ts",
+                crate::Indexed::Actions(vec![("removeFromCart".to_string(), 31)]),
+            );
+            panel.index_changed(cx);
+            assert_eq!(
+                panel.row_label(3),
+                "Server action removeFromCart, actions/cart.ts, line 31, selected"
+            );
+
+            panel.set_filter(NextJsFilter::Pages, cx);
+            assert_eq!(heads(panel), ["app/ · App Router", "pages/ · Pages Router"]);
+            assert_eq!(panel.rows.len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_server_action_opens_at_its_line(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        let fs = fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        });
+        fs.as_fake()
+            .insert_file(
+                "/p/actions.ts",
+                b"'use server'\n\nexport async function save() {}\n".to_vec(),
+            )
+            .await;
+        cx.run_until_parked();
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            set_entry(
+                panel,
+                "/p/actions.ts",
+                crate::Indexed::Actions(vec![("save".to_string(), 3)]),
+            );
+            panel.index_changed(cx);
+            // Rows: / page, /about, /api/hook, the action, the layout.
+            panel.activate(3, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(active_file(&fixture, cx), "actions.ts");
+        let editor = fixture
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("the file is open");
+        let head = editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor.selections.newest::<Point>(&snapshot).head()
+        });
+        assert_eq!(head, Point::new(2, 0));
+    }
+
+    #[gpui::test]
+    async fn unread_files_show_a_card_over_partial_results(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .set_apps(Path::new("/p"), vec![next_app("/p", "", None)]);
+            set_entry(panel, "/p/app/later/route.ts", crate::Indexed::Unread);
+            set_entry(panel, "/p/app/broken/route.ts", crate::Indexed::Unread);
+            panel.index_changed(cx);
+        });
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("Could not read 2 route files"), "{tree}");
+        assert!(tree.contains(
+            "app/broken/route.ts could not be opened or is too large. \
+             Routes from the other 3 files are shown."
+        ));
+        assert!(tree.contains("\"Partial results\""));
+        assert!(tree.contains("\"Open file\""));
+        assert!(cx.debug_bounds("zenith-nextjs-unread").is_some());
+
+        // The card goes with the focused button in it: the keyboard goes to the list.
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.open_unread_focus, cx);
+        });
+        draw_a11y(cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let mut index = panel.index.write().unwrap();
+            index.remove_file(Path::new("/p/app/later/route.ts"));
+            index.remove_file(Path::new("/p/app/broken/route.ts"));
+            drop(index);
+            panel.index_changed(cx);
+        });
+        draw_a11y(cx);
+        assert!(cx.debug_bounds("zenith-nextjs-unread").is_none());
+        assert!(
+            fixture
+                .panel
+                .update_in(cx, |panel, window, _| panel.list_focus.is_focused(window))
+        );
+    }
+
+    #[gpui::test]
+    async fn loading_ends_in_the_card_of_a_project_without_routes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("next.config.mjs"), "export default {}\n").unwrap();
+        let (fixture, cx) = fixture_with(Vec::new(), cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().set_apps(
+                dir.path(),
+                vec![NextApp {
+                    dir: dir.path().to_path_buf(),
+                    name: String::new(),
+                    version: Some("15.1".to_string()),
+                }],
+            );
+            panel.start_loading();
+            cx.notify();
+        });
+        draw_a11y(cx);
+        assert!(cx.debug_bounds("zenith-nextjs-loading").is_some());
+        assert!(cx.debug_bounds("zenith-nextjs-chip-all").is_none());
+
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.scan_finished(cx));
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-nextjs-loading").is_none());
+        assert!(tree.contains("No app/ or pages/ folder"), "{tree}");
+        assert!(tree.contains(
+            "Found next in package.json but no routes directory. \
+             Create app/page.tsx to get started."
+        ));
+        assert!(tree.contains("\"Open next.config.mjs\""));
+        assert!(cx.debug_bounds("zenith-nextjs-open-config").is_some());
+
+        // A routes folder, even an empty one, is not a missing one.
+        std::fs::create_dir(dir.path().join("app")).unwrap();
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.rebuild_in_background(cx));
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"No routes found\""), "{tree}");
+        assert!(cx.debug_bounds("zenith-nextjs-open-config").is_none());
+        assert!(cx.debug_bounds("zenith-nextjs-chip-all").is_some());
+    }
+
+    #[gpui::test]
+    async fn a_project_that_is_no_app_any_more_shows_no_card(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("app")).unwrap();
+        let (fixture, cx) = fixture_with(Vec::new(), cx).await;
+        focus_panel(&fixture, cx);
+        // `next` left the package.json: the folder has no app.
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .set_apps(dir.path(), Vec::new());
+            panel.index_changed(cx);
+        });
+        let tree = a11y_tree(cx);
+        assert!(!tree.contains("No app/ or pages/ folder"), "{tree}");
+        assert!(tree.contains("\"No routes found\""), "{tree}");
+        assert!(tree.contains("\"Re-scan\""), "{tree}");
+        assert!(tree.contains("\"Next.js routes\""), "{tree}");
+    }
+
+    #[gpui::test]
+    fn the_rows_of_two_apps_say_whose_they_are(cx: &mut App) {
+        let index = index_with(vec![
+            page_below("/w/apps/web", "/", "page.tsx"),
+            page_below("/w/apps/admin", "/", "page.tsx"),
+        ]);
+        index.write().unwrap().set_apps(
+            Path::new("/w"),
+            vec![
+                next_app("/w/apps/web", "apps/web", None),
+                next_app("/w/apps/admin", "apps/admin", None),
+            ],
+        );
+        let panel = cx.new(|cx| NextJsPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.update(cx, |panel, _| {
+            assert_eq!(
+                panel.row_label(0),
+                "Page /, in apps/admin, page.tsx, selected"
+            );
+            assert_eq!(panel.row_label(1), "Page /, in apps/web, page.tsx");
+        });
+    }
+
+    #[gpui::test]
+    async fn open_file_opens_only_a_regular_file(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        // A file in the project's file system, a folder on the disk, which is where it is
+        // checked, as it would be for a pipe.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("route.ts");
+        std::fs::create_dir(&path).unwrap();
+        let fs = fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        });
+        fs.as_fake()
+            .insert_tree(
+                dir.path(),
+                serde_json::json!({ "route.ts": "export async function GET() {}\n" }),
+            )
+            .await;
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().set_apps(
+                dir.path(),
+                vec![NextApp {
+                    dir: dir.path().to_path_buf(),
+                    name: "planted".to_string(),
+                    version: None,
+                }],
+            );
+            panel
+                .index
+                .write()
+                .unwrap()
+                .set(path.clone(), crate::Indexed::Unread);
+            panel.index_changed(cx);
+        });
+        let button = node_center(cx, "Open file");
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+
+        // The same button opens it once it is a file.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "export async function GET() {}\n").unwrap();
+        let button = node_center(cx, "Open file");
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_some());
+        });
+    }
+
+    #[gpui::test]
+    async fn enter_on_the_options_button_opens_its_menu(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        for _ in 0..30 {
+            if focused_label(cx) == "Options" {
+                break;
+            }
+            cx.update(|window, cx| window.focus_prev(cx));
+        }
+        assert_eq!(focused_label(cx), "Options");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(a11y_tree(cx).contains("Move to"));
+        // Enter did not open the selected route as well.
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn the_list_is_built_off_the_main_thread(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .insert(page("/new", "/p/app/new/page.tsx"));
+            panel.rebuild_in_background(cx);
+            assert_eq!(panel.rows.len(), 4);
+        });
+        cx.run_until_parked();
+        assert_eq!(state(&fixture, cx).2, 5);
+    }
+
+    #[gpui::test]
+    async fn the_header_has_the_options_menu_and_goes_in_the_bottom_dock(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        assert!(a11y_tree(cx).contains("\"Options\""));
+        fixture.panel.update(cx, |panel, _| {
+            assert!(panel.position_is_valid(DockPosition::Left));
+            assert!(panel.position_is_valid(DockPosition::Bottom));
+            assert!(panel.position_is_valid(DockPosition::Right));
+        });
+        cx.update(|_, cx| cx.set_global(RailsActive));
+        draw_a11y(cx);
+        assert!(cx.debug_bounds("zenith-nextjs-header").is_some());
+        cx.update(|_, cx| set_dock(DockPosition::Bottom, cx));
+        cx.run_until_parked();
+        draw_a11y(cx);
+        // The panel is drawn there, without a title of its own.
+        assert!(cx.debug_bounds("zenith-nextjs-chip-all").is_some());
+        assert!(cx.debug_bounds("zenith-nextjs-header").is_none());
+    }
+
+    #[gpui::test]
+    async fn the_chips_wrap_in_a_narrow_panel(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.right_dock().update(cx, |dock, cx| {
+                dock.resize_panel_sizes(Some(px(160.)), None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        draw_a11y(cx);
+        let header = cx.debug_bounds("zenith-nextjs-header").expect("header");
+        assert!(header.size.width <= px(161.), "{:?}", header.size.width);
+        for chip in [
+            "zenith-nextjs-chip-all",
+            "zenith-nextjs-chip-pages",
+            "zenith-nextjs-chip-apis",
+        ] {
+            let chip = cx.debug_bounds(chip).expect(chip);
+            assert!(chip.right() <= header.right(), "{chip:?} in {header:?}");
+        }
+    }
+
+    /// Writes `zenith.nextjs.dock` into the user settings, as an edited settings file would.
+    fn set_dock(dock: DockPosition, cx: &mut App) {
+        let dock = match dock {
+            DockPosition::Left => settings::DockPosition::Left,
+            DockPosition::Bottom => settings::DockPosition::Bottom,
+            DockPosition::Right => settings::DockPosition::Right,
+        };
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .zenith
+                    .get_or_insert_default()
+                    .nextjs
+                    .get_or_insert_default()
+                    .dock = Some(dock);
+            });
+        });
+    }
+
+    /// The dock that holds the panel, and the panel's own word for it.
+    fn docked(fixture: &Fixture, cx: &mut VisualTestContext) -> (Vec<DockPosition>, DockPosition) {
+        let holding = fixture.workspace.read_with(cx, |workspace, cx| {
+            [
+                DockPosition::Left,
+                DockPosition::Bottom,
+                DockPosition::Right,
+            ]
+            .into_iter()
+            .filter(|position| {
+                let dock = workspace.dock_at_position(*position);
+                dock.read(cx).panel::<NextJsPanel>().is_some()
+            })
+            .collect()
+        });
+        let said = fixture
+            .panel
+            .update_in(cx, |panel, window, cx| Panel::position(&*panel, window, cx));
+        (holding, said)
+    }
+
+    /// The middle of the node with this accessible name.
+    fn node_center(cx: &mut VisualTestContext, label: &str) -> gpui::Point<Pixels> {
+        a11y_tree(cx);
+        cx.update(|window, _| {
+            let scale = f64::from(window.scale_factor());
+            let update = window.last_a11y_tree_update().expect("a tree");
+            let bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .expect("a node with that name");
+            gpui::point(
+                px(((bounds.x0 + bounds.x1) / 2. / scale) as f32),
+                px(((bounds.y0 + bounds.y1) / 2. / scale) as f32),
+            )
+        })
+    }
+
+    #[test]
+    fn the_dock_setting_is_read_and_defaults_to_the_right() {
+        let mut content = settings::SettingsContent::default();
+        assert_eq!(
+            NextJsSettings::from_settings(&content).dock,
+            DockPosition::Right
+        );
+        content
+            .zenith
+            .get_or_insert_default()
+            .nextjs
+            .get_or_insert_default()
+            .dock = Some(settings::DockPosition::Left);
+        assert_eq!(
+            NextJsSettings::from_settings(&content).dock,
+            DockPosition::Left
+        );
+    }
+
+    #[gpui::test]
+    async fn the_panel_follows_a_changed_dock_setting(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        assert_eq!(
+            docked(&fixture, cx),
+            (vec![DockPosition::Right], DockPosition::Right)
+        );
+        cx.update(|_, cx| set_dock(DockPosition::Left, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            docked(&fixture, cx),
+            (vec![DockPosition::Left], DockPosition::Left)
+        );
+    }
+
+    #[gpui::test]
+    async fn choosing_the_bottom_dock_saves_it_and_moves_the_panel(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.set_position(DockPosition::Bottom, window, cx);
+        });
+        cx.run_until_parked();
+        let fs = fixture
+            .workspace
+            .read_with(cx, |workspace, _| workspace.app_state().fs.clone());
+        let file = fs
+            .as_fake()
+            .files()
+            .into_iter()
+            .find(|path| path.ends_with("settings.json"))
+            .expect("a settings file");
+        let saved = fs.load(&file).await.unwrap();
+        assert!(saved.contains("\"nextjs\""), "{saved}");
+        assert!(saved.contains("\"dock\": \"bottom\""), "{saved}");
+        assert_eq!(
+            docked(&fixture, cx),
+            (vec![DockPosition::Bottom], DockPosition::Bottom)
+        );
+    }
+
+    #[gpui::test]
+    async fn move_to_offers_the_three_docks(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        let options = node_center(cx, "Options");
+        cx.simulate_click(options, gpui::Modifiers::none());
+        cx.run_until_parked();
+        a11y_tree(cx);
+        cx.run_until_parked();
+        // Its submenu opens under the pointer.
+        let move_to = node_center(cx, "Move to");
+        cx.simulate_mouse_move(move_to, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        a11y_tree(cx);
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        for dock in ["Left Top", "Left Bottom", "Right Top"] {
+            assert!(tree.contains(dock), "{dock}: {tree}");
+        }
     }
 }

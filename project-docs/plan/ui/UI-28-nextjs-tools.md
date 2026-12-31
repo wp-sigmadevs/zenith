@@ -10,6 +10,13 @@
 | Upstream lines | 0 |
 | Crates | `zenith_nextjs` (existing) |
 
+> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open. Sections 2 and 5 describe the code before the build.
+>
+> - Implemented in `crates/zenith_nextjs`; settings `zenith.nextjs.enabled`, `zenith.nextjs.dock` (default `right`).
+> - Built: header with options menu, filter, re-scan, chips, route tree, badges, Pages Router, server actions, layouts and boundaries, apps in subfolders, version footer, loading, empty and unread-files states, default width 480.
+> - Deviations: the error card is "could not be opened or is too large" (no TSX check). The chips have no left / right keys; those fold the tree. Icon stays `Code`.
+> - Not built: chunks 28.3 to 28.5 (client-hook diagnostics, quick fix, completion detail), "Create app/page.tsx", "used in N files".
+
 Verified against `/Users/radiustheme/GithubRepos/zed`, branch `develop` @ `e18075c028`. Names: UI-00-01-NAMES.md; errata patterns from ERRATA-UI-00-01.md (`gpui::FontWeight`, KeyUp after key presses on buttons, `let store = SettingsStore::test(cx); cx.set_global(store);`).
 
 ## 1. Target (what the board shows)

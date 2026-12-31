@@ -357,6 +357,10 @@ pub struct ZenithWordPressSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+    /// Where the WordPress Hooks tool window docks.
+    ///
+    /// Default: right
+    pub dock: Option<crate::DockPosition>,
 }
 
 /// Settings for the Laravel tool window.
@@ -366,6 +370,10 @@ pub struct ZenithLaravelSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+    /// Where the Laravel tool window docks.
+    ///
+    /// Default: right
+    pub dock: Option<crate::DockPosition>,
 }
 
 /// Settings for the Next.js tool window.
@@ -375,6 +383,10 @@ pub struct ZenithNextJsSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+    /// Where the Next.js tool window docks.
+    ///
+    /// Default: right
+    pub dock: Option<crate::DockPosition>,
 }
 
 /// Settings for the hover card.

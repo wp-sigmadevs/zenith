@@ -3163,14 +3163,20 @@
     // WordPress Hooks tool window: hooks and listeners of a WordPress project.
     "wordpress": {
       "enabled": true,
+      // Where it docks: "left", "bottom" or "right".
+      "dock": "right",
     },
     // Laravel tool window: routes and views of a Laravel project.
     "laravel": {
       "enabled": true,
+      // Where it docks: "left", "bottom" or "right".
+      "dock": "right",
     },
     // Next.js tool window: App Router routes of a Next.js project.
     "nextjs": {
       "enabled": true,
+      // Where it docks: "left", "bottom" or "right".
+      "dock": "right",
     },
     // Hover card: one card for the diagnostic and the documentation under the pointer.
     "hover_card": {

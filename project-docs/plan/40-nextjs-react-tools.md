@@ -1,6 +1,6 @@
 # 40 — Next.js & React Tools (WebStorm Parity)
 
-> **Status (2026-11-22):** wired in fork `zenith` (2026-11-21, `crates/zenith_nextjs`). Route paths complete inside `href` and `router.push` strings (`dd589402c6`, merged in `zenith` via `integrate/batch-b` (not built into an app)).
+> **Status (2026-12-31):** 🟨 wired in fork `zenith` (2026-11-21, `crates/zenith_nextjs`). Route paths complete inside `href` and `router.push` strings (`dd589402c6`, merged in `zenith` via `integrate/batch-b` (not built into an app)). Framework panels part two (rounds 1 and 2 of [the plan](ui/feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open.
 
 ## Goal
 
@@ -35,5 +35,19 @@ WebStorm-grade code intelligence, routing navigation, and architecture safety fo
 
 | Step | State | Commit |
 |---|---|---|
-| M1 Next.js App Router Indexer & RSC Safety | ✅ Next.js project detector; App Router path calculator supporting route groups `(group)`, dynamic segments `[slug]`, catch-all `[...slug]`, optional catch-all `[[...slug]]`; page/layout/loading/error/route file categorization; API route HTTP method extraction (`GET`, `POST`, `PUT`, `DELETE`); route autocomplete (`route_completions`, not yet connected to any completion provider, per audit 2026-11-22); React Server Component vs Client Component analyzer (`"use client"`, `"use server"`); client hook safety linter (`useState`, `useEffect`, etc.); clippy clean; sabotage tested. | `3954a0782a` |
+| M1 Next.js App Router Indexer & RSC Safety | ✅ Next.js project detector; App Router path calculator supporting route groups `(group)`, dynamic segments `[slug]`, catch-all `[...slug]`, optional catch-all `[[...slug]]`; page/layout/loading/error/route file categorization; API route HTTP method extraction (`GET`, `POST`, `PUT`, `DELETE`); route autocomplete (`route_completions`, not connected to completion at the 2026-11-22 audit; route paths complete since, `crates/zenith_nextjs/src/setup.rs:683`); React Server Component vs Client Component analyzer (`"use client"`, `"use server"`); client hook safety linter (`useState`, `useEffect`, etc.; `analyze_component_safety` is not yet shown in the app); clippy clean; sabotage tested. | `3954a0782a` |
 | M2 Next.js App Router Panel UI | ✅ Dock panel (`NextJsPanel`) implementing `Panel`, `Focusable`, `EventEmitter`; All / Pages / APIs filter tabs; search filter; route badges (`PAGE`, `API`, `LAYOUT`, `ERROR`); URL paths with HTTP methods; file location jumping via `workspace.open_abs_path`; action `ToggleNextJsPanel`; tested with `gpui::test`. | `2acb39adf6` |
+
+## Implemented in
+
+`crates/zenith_nextjs` (`src/apps.rs`, `src/actions.rs`, `src/nextjs_panel.rs`). Settings:
+
+```json
+"zenith": { "nextjs": { "enabled": true, "dock": "right" } }
+```
+
+`dock` is `"left"`, `"bottom"` or `"right"`.
+
+- Built: route tree with fold; All / Pages / APIs chips; kind, method and SERVER / CLIENT badges; App Router and Pages Router sections; server actions; layouts and boundaries; apps in subfolders; `next <version>` in the footer; loading, empty and "Could not read N route files" states.
+- Deviations: catch-all shows as `/shop/*` and `/shop{/*}` on screen only, the index keeps `*{slug}`. The panel icon stays `Code`.
+- Known gaps: client-hook warnings and the "Add "use client"" quick fix; "Create app/page.tsx"; "used in N files"; completion badge and detail.
