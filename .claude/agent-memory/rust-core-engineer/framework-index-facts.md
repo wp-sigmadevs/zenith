@@ -16,3 +16,5 @@ State of zenith_wordpress `0fa7df7a2a`, zenith_laravel `7764cb548e`, zenith_next
 
 **Why:** each point was a real fault behind a green gate; three were caused by the fix of the round before.
 **How to apply:** any scanner or index that reads project files. See [[overlapping-worktree-test-trap]], [[phpantom-config-facts]].
+- Closing one of nested folders (WordPress, 2026-12-31): keep what the other folders' snapshots list (`covered_elsewhere`), not what merely lies under their roots (one may ignore it); the worker's stale pass must use the same set, or a running batch round drops it. A workspace test can reuse `test_tab_panel!` panels by `dock.add_panel` straight into any dock. "WordPress" is 53.6 px in Inter Bold 10 px, rail item 56 px.
+- Waiting forgets (`(path, false)` in `pending`, or in the running batch) outlive a folder close: flip kept paths to `true`, and re-queue kept-but-unindexed ones after the batch (`queue_dropped`). Left folders are no cover. To catch one in a test, tick until `pending` holds it, after a real `.gitignore` write. The writer gate fails under 30 GiB free.
