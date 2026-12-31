@@ -125,11 +125,13 @@ async fn call(
     let answer = match name {
         "getWorkspaceFolders" => cx.update(|cx| workspace_folders(project.read(cx), cx)),
         "getCurrentSelection" => match active {
-            Some(editor) => report(selection(editor.downgrade(), project, workspace, cx).await),
+            Some(editor) => {
+                report(selection(editor.downgrade(), project, server.clone(), cx).await)
+            }
             None => failure("No active editor found"),
         },
         "getLatestSelection" => match latest {
-            Some(editor) => report(selection(editor, project, workspace, cx).await),
+            Some(editor) => report(selection(editor, project, server.clone(), cx).await),
             None => failure("No selection available"),
         },
         "getOpenEditors" => {
@@ -153,9 +155,9 @@ async fn call(
 }
 
 /// The tool shape of a selection: no `fileUrl`, a `success` flag.
-fn report(result: Result<Value, String>) -> Value {
+fn report(result: Result<(Value, bool), String>) -> Value {
     match result {
-        Ok(mut found) => {
+        Ok((mut found, _)) => {
             if let Some(fields) = found.as_object_mut() {
                 fields.remove("fileUrl");
                 fields.insert("success".into(), true.into());

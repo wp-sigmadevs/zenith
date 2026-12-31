@@ -148,11 +148,34 @@ fn outside_private(worktree: &Entity<Worktree>, path: &Path, cx: &App) -> bool {
     })
 }
 
+/// Whether `folder` is too wide to be the scratches folder: `/`, the home folder, Zenith's data
+/// folder, or a folder above one of them, compared name by name. A `..` is refused too, as it
+/// can climb to any of those. The same rule as in
+/// `zenith_scratches`; neither crate may depend on the other.
+fn too_wide(folder: &Path, home: &Path, data: &Path) -> bool {
+    // macOS shows the data volume a second time here, and resolving a path does not fold that.
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    if folder.components().any(|part| part == Component::ParentDir)
+        || Path::new(DATA_VOLUME).starts_with(folder)
+        // Also taken in front of a path on macOS, and resolving does not drop them.
+        || ["/.nofollow", "/.resolve", "/.vol"]
+            .iter()
+            .any(|prefix| folder.starts_with(prefix))
+    {
+        return true;
+    }
+    let folder = folder
+        .strip_prefix(DATA_VOLUME)
+        .map_or_else(|_| folder.to_path_buf(), |rest| Path::new("/").join(rest));
+    home.starts_with(&folder) || data.starts_with(&folder)
+}
+
 /// The guard for the selection route only (`selection.rs`): the file in the editor the user is
 /// selecting in, never a path an agent named. A file in a visible worktree goes through [`check`].
 /// A file in an invisible local one passes only if it is a scratch: the link and what it resolves
 /// to both lie in the scratches folder. Any other is outside the project, as is every one while
-/// that folder is missing. A scratch must still not be private, as linked or as resolved.
+/// that folder is missing or [`too_wide`], or the home or data folder cannot be resolved. A
+/// scratch must still not be private, as linked or as resolved.
 pub(crate) async fn check_selected(
     project: Entity<Project>,
     path: ProjectPath,
@@ -195,6 +218,19 @@ pub(crate) async fn check_selected(
         .canonicalize(&scratches)
         .await
         .map_err(|_| PathError::OutsideProject)?;
+    let home = fs
+        .canonicalize(paths::home_dir())
+        .await
+        .map_err(|_| PathError::OutsideProject)?;
+    let data = fs
+        .canonicalize(paths::data_dir())
+        .await
+        .map_err(|_| PathError::OutsideProject)?;
+    // As set and as resolved: a link may spell a narrow folder for a wide one, or the reverse.
+    if too_wide(&scratches, paths::home_dir(), paths::data_dir()) || too_wide(&folder, &home, &data)
+    {
+        return Err(PathError::OutsideProject);
+    }
     let canonical = fs
         .canonicalize(&link)
         .await
@@ -409,6 +445,41 @@ mod tests {
     use gpui::{Entity, TestAppContext};
     use serde_json::json;
     use workspace::AppState;
+
+    /// The same rows as in `zenith_scratches`: the two copies of the rule must agree.
+    #[test]
+    fn too_wide_compares_whole_names() {
+        let home = Path::new("/Users/me");
+        let data = Path::new("/Users/me/Library/Application Support/Zenith");
+        for folder in [
+            "/",
+            "/Users",
+            "/Users/me",
+            "/Users/me/",
+            "/Users/me/Library",
+            "/Users/me/Library/Application Support",
+            "/Users/me/Library/Application Support/Zenith",
+            "/Users/me/notes/..",
+            "/System",
+            "/System/Volumes/Data",
+            "/System/Volumes/Data/Users/me",
+            "/.nofollow/Users/me",
+            "/.resolve/1/Users/me",
+            "/.vol/16777220/2",
+        ] {
+            assert!(too_wide(Path::new(folder), home, data), "{folder}");
+        }
+        for folder in [
+            "/Users/m",
+            "/Users/me/notes",
+            "/Users/me/Lib",
+            "/Users/me/Library/Application Support/Zenith/scratches",
+            "/System/Volumes/Data/Users/me/notes",
+            "/srv/scratches",
+        ] {
+            assert!(!too_wide(Path::new(folder), home, data), "{folder}");
+        }
+    }
 
     async fn project(cx: &mut TestAppContext) -> Entity<Project> {
         let app_state = cx.update(|cx| {

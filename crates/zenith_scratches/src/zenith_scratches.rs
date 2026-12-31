@@ -9,7 +9,7 @@ pub use project_node::{is_store_folder, is_store_worktree, store_worktree};
 
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -22,9 +22,9 @@ use fs::{CreateOptions, Fs, RemoveOptions, RenameOptions};
 use futures::StreamExt as _;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyContext, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    SharedString, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions,
-    anchored, deferred, px, uniform_list,
+    Focusable, Global, IntoElement, KeyContext, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, Role, SharedString, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
+    Window, actions, anchored, deferred, px, uniform_list,
 };
 use picker::{Picker, PickerDelegate};
 use project::{Project, TaskSourceKind};
@@ -36,7 +36,10 @@ use util::ResultExt as _;
 use workspace::{
     ModalView, OpenOptions, Toast, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
-    notifications::{DetachAndPromptErr as _, NotificationId},
+    notifications::{
+        DetachAndPromptErr as _, NotificationId, dismiss_app_notification, show_app_notification,
+        simple_message_notification::MessageNotification,
+    },
 };
 use worktree::Worktree;
 
@@ -91,8 +94,10 @@ const RUNNERS: [(&str, &[&str]); 6] = [
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct ScratchesSettings {
     pub enabled: bool,
-    /// The configured folder, `None` when unset or not absolute.
+    /// The configured folder, `None` when unset, not absolute or too wide (see `too_wide`).
     pub directory: Option<PathBuf>,
+    /// The configured folder when it was ignored for being too wide as written.
+    refused: Option<PathBuf>,
     pub runners: HashMap<String, Vec<String>>,
     pub use_project_cwd: bool,
     /// List the scratches under a "Scratches and Consoles" node in the project panel.
@@ -105,11 +110,18 @@ impl Settings for ScratchesSettings {
             .zenith
             .as_ref()
             .and_then(|zenith| zenith.scratches.as_ref());
+        let configured = scratches.and_then(|scratches| scratches.directory.as_deref());
+        let directory = absolute_dir(configured);
+        // An absolute folder is only ignored for being too wide.
+        let refused = configured
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute() && directory.is_none());
         Self {
             enabled: scratches
                 .and_then(|scratches| scratches.enabled)
                 .unwrap_or(true),
-            directory: absolute_dir(scratches.and_then(|scratches| scratches.directory.as_deref())),
+            directory,
+            refused,
             runners: scratches
                 .and_then(|scratches| scratches.runners.clone())
                 .unwrap_or_default(),
@@ -123,18 +135,48 @@ impl Settings for ScratchesSettings {
     }
 }
 
-/// A relative folder would depend on the process's cwd, so it is ignored (with a log).
+/// A relative folder would depend on the process's cwd, and a [`too_wide`] one would make
+/// scratches of the user's own files, so both are ignored (with a log).
 fn absolute_dir(directory: Option<&str>) -> Option<PathBuf> {
     let directory = Path::new(directory?);
-    if directory.is_absolute() {
-        Some(directory.to_path_buf())
-    } else {
+    if !directory.is_absolute() {
         log::warn!(
             "zenith.scratches.directory must be an absolute path, ignoring {}",
             directory.display()
         );
         None
+    } else if too_wide(directory, paths::home_dir(), paths::data_dir()) {
+        log::warn!(
+            "zenith.scratches.directory must not be /, the home folder or a folder above \
+             Zenith's data, ignoring {}",
+            directory.display()
+        );
+        None
+    } else {
+        Some(directory.to_path_buf())
     }
+}
+
+/// Whether `folder` is too wide to be the scratches folder: `/`, the home folder, Zenith's data
+/// folder, or a folder above one of them, compared name by name. A `..` is refused too, as it
+/// can climb to any of those. The same rule as in
+/// `zenith_ide_server::paths_guard`; neither crate may depend on the other.
+fn too_wide(folder: &Path, home: &Path, data: &Path) -> bool {
+    // macOS shows the data volume a second time here, and resolving a path does not fold that.
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    if folder.components().any(|part| part == Component::ParentDir)
+        || Path::new(DATA_VOLUME).starts_with(folder)
+        // Also taken in front of a path on macOS, and resolving does not drop them.
+        || ["/.nofollow", "/.resolve", "/.vol"]
+            .iter()
+            .any(|prefix| folder.starts_with(prefix))
+    {
+        return true;
+    }
+    let folder = folder
+        .strip_prefix(DATA_VOLUME)
+        .map_or_else(|_| folder.to_path_buf(), |rest| Path::new("/").join(rest));
+    home.starts_with(&folder) || data.starts_with(&folder)
 }
 
 fn default_store_dir() -> PathBuf {
@@ -143,10 +185,91 @@ fn default_store_dir() -> PathBuf {
 
 /// Where scratch files live: global, so one folder for every window and project.
 pub fn store_dir(cx: &App) -> PathBuf {
+    let refused = cx
+        .try_global::<RefusedFolder>()
+        .and_then(|refused| refused.folder.as_ref());
     ScratchesSettings::get_global(cx)
         .directory
         .clone()
+        .filter(|folder| Some(folder) != refused)
         .unwrap_or_else(default_store_dir)
+}
+
+// ---- a refused folder ----
+
+/// The configured folder that is refused (too wide as written, or once resolved), and whether
+/// the user was told.
+struct RefusedFolder {
+    folder: Option<PathBuf>,
+    told: bool,
+}
+
+impl Global for RefusedFolder {}
+
+struct RefusedFolderNotice;
+
+/// Looks at the configured folder after a settings change. The path as written is judged at once;
+/// what a link leads to takes file work, which `fs` does off the main thread.
+fn check_folder(cx: &mut App) -> Task<()> {
+    let settings = ScratchesSettings::get_global(cx);
+    let (refused, accepted) = (settings.refused.clone(), settings.directory.clone());
+    let Some(folder) = accepted else {
+        set_refused(refused, cx);
+        return Task::ready(());
+    };
+    let fs = <dyn Fs>::global(cx);
+    cx.spawn(async move |cx| {
+        let wide = resolves_too_wide(fs.as_ref(), &folder).await;
+        cx.update(|cx| set_refused(wide.then_some(folder), cx));
+    })
+}
+
+/// Whether `folder` leads to a [`too_wide`] one. A folder that does not resolve is not there yet,
+/// so it is a link to nothing.
+async fn resolves_too_wide(fs: &dyn Fs, folder: &Path) -> bool {
+    let (Ok(folder), Ok(home), Ok(data)) = (
+        fs.canonicalize(folder).await,
+        fs.canonicalize(paths::home_dir()).await,
+        fs.canonicalize(paths::data_dir()).await,
+    ) else {
+        return false;
+    };
+    too_wide(&folder, &home, &data)
+}
+
+/// Shows the notice once for each refused value, and takes it away when the setting is good again
+/// or scratches are off.
+fn set_refused(folder: Option<PathBuf>, cx: &mut App) {
+    let told = folder.is_some() && ScratchesSettings::get_global(cx).enabled;
+    let unchanged = cx
+        .try_global::<RefusedFolder>()
+        .map_or(folder.is_none(), |now| {
+            now.folder == folder && now.told == told
+        });
+    if unchanged {
+        return;
+    }
+    let id = NotificationId::unique::<RefusedFolderNotice>();
+    if told {
+        show_app_notification(id, cx, |cx| {
+            cx.new(|cx| {
+                MessageNotification::zenith(
+                    "zenith.scratches.directory cannot be /, your home folder, or a folder that \
+                     holds Zenith's data.",
+                    Some(
+                        "Scratches are in the default folder and are not shared with Claude Code."
+                            .into(),
+                    ),
+                    IconName::Warning,
+                    Color::Warning,
+                    cx,
+                )
+            })
+        });
+    } else {
+        dismiss_app_notification(&id, cx);
+    }
+    cx.set_global(RefusedFolder { folder, told });
 }
 
 /// Marks an editor showing a scratch file, so `ctrl-r` (context `zenith_scratch`) runs it.
@@ -228,6 +351,12 @@ fn is_scratch(path: &Path, cx: &App) -> bool {
 
 pub fn init(cx: &mut App) {
     ScratchesSettings::register(cx);
+    let mut folder_check = check_folder(cx);
+    cx.observe_global::<SettingsStore>(move |cx| {
+        // Replacing the task drops the check of an older value.
+        drop(std::mem::replace(&mut folder_check, check_folder(cx)));
+    })
+    .detach();
     // shortcut: `enabled` is read when a window or editor opens, so toggling it needs a restart.
     cx.observe_new(|editor: &mut Editor, _, cx| {
         if !ScratchesSettings::get_global(cx).enabled || !editor.mode().is_full() {
@@ -613,20 +742,15 @@ pub struct ScratchesPanel {
     store_worktree_dir: Option<PathBuf>,
     store_worktree_task: Task<()>,
     _settings_subscription: Subscription,
+    _refusal_subscription: Subscription,
     _project_subscription: Subscription,
 }
 
 impl ScratchesPanel {
     fn new(workspace: &Workspace, cx: &mut Context<Self>) -> Self {
-        let settings_subscription = cx.observe_global::<SettingsStore>(|this, cx| {
-            let dir = store_dir(cx);
-            if dir != this.dir {
-                this.dir = dir;
-                this.selected = None;
-                this.watch(cx);
-            }
-            this.sync_store_worktree(cx);
-        });
+        let settings_subscription = cx.observe_global::<SettingsStore>(Self::follow_store);
+        // A linked folder is refused only after the settings change that set it.
+        let refusal_subscription = cx.observe_global::<RefusedFolder>(Self::follow_store);
         let project = workspace.project().clone();
         let project_subscription = cx.subscribe(&project, |this, _, event, cx| match event {
             project::Event::WorktreeRemoved(id)
@@ -662,11 +786,23 @@ impl ScratchesPanel {
             store_worktree_dir: None,
             store_worktree_task: Task::ready(()),
             _settings_subscription: settings_subscription,
+            _refusal_subscription: refusal_subscription,
             _project_subscription: project_subscription,
         };
         this.watch(cx);
         this.sync_store_worktree(cx);
         this
+    }
+
+    /// Moves to the current store folder, when it changed.
+    fn follow_store(&mut self, cx: &mut Context<Self>) {
+        let dir = store_dir(cx);
+        if dir != self.dir {
+            self.dir = dir;
+            self.selected = None;
+            self.watch(cx);
+        }
+        self.sync_store_worktree(cx);
     }
 
     /// Lists `self.dir` and follows it: scratches are global, so another window may add one.
@@ -1549,6 +1685,158 @@ mod tests {
         set_directory("relative/scratches", cx);
         assert_eq!(cx.update(|_, cx| store_dir(cx)), default_store_dir());
         assert_eq!(names(&fixture, cx), ["scratch.php"]);
+    }
+
+    #[test]
+    fn too_wide_compares_whole_names() {
+        let home = Path::new("/Users/me");
+        let data = Path::new("/Users/me/Library/Application Support/Zenith");
+        for folder in [
+            "/",
+            "/Users",
+            "/Users/me",
+            "/Users/me/",
+            "/Users/me/Library",
+            "/Users/me/Library/Application Support",
+            "/Users/me/Library/Application Support/Zenith",
+            "/Users/me/notes/..",
+            "/System",
+            "/System/Volumes/Data",
+            "/System/Volumes/Data/Users/me",
+            "/.nofollow/Users/me",
+            "/.resolve/1/Users/me",
+            "/.vol/16777220/2",
+        ] {
+            assert!(too_wide(Path::new(folder), home, data), "{folder}");
+        }
+        for folder in [
+            "/Users/m",
+            "/Users/me/notes",
+            "/Users/me/Lib",
+            "/Users/me/Library/Application Support/Zenith/scratches",
+            "/System/Volumes/Data/Users/me/notes",
+            "/srv/scratches",
+        ] {
+            assert!(!too_wide(Path::new(folder), home, data), "{folder}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_too_wide_directory_setting_is_ignored(cx: &mut TestAppContext) {
+        let _turn = NoticeTurn::take();
+        let (_, cx) = fixture(cx).await;
+        let above_data = paths::data_dir()
+            .parent()
+            .and_then(Path::to_str)
+            .expect("the data folder has a parent")
+            .to_string();
+        let home = paths::home_dir().to_str().expect("utf-8 home").to_string();
+        for folder in ["/".to_string(), home, above_data] {
+            set_directory(&folder, cx);
+            assert_eq!(
+                cx.update(|_, cx| store_dir(cx)),
+                default_store_dir(),
+                "{folder}"
+            );
+        }
+        // The notice is app-wide: a good folder takes it away again.
+        set_directory("/custom/scratches", cx);
+    }
+
+    /// App notices are kept per process, and a new workspace shows those there are:
+    /// the tests that raise one take turns.
+    struct NoticeTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl NoticeTurn {
+        fn take() -> Self {
+            static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            Self(TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        }
+    }
+
+    fn refusal_noticed(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
+        fixture.workspace.read_with(cx, |workspace, _| {
+            workspace.has_notification(&NotificationId::unique::<RefusedFolderNotice>())
+        })
+    }
+
+    #[gpui::test]
+    async fn a_refused_folder_is_told_once_for_each_value(cx: &mut TestAppContext) {
+        let _turn = NoticeTurn::take();
+        let (fixture, cx) = fixture(cx).await;
+        set_directory("/custom/scratches", cx);
+        assert!(!refusal_noticed(&fixture, cx), "a good folder");
+        set_directory("/", cx);
+        assert!(refusal_noticed(&fixture, cx), "the first bad value");
+
+        cx.update(|_, cx| {
+            dismiss_app_notification(&NotificationId::unique::<RefusedFolderNotice>(), cx)
+        });
+        cx.run_until_parked();
+        set_directory("/", cx);
+        assert!(
+            !refusal_noticed(&fixture, cx),
+            "not again for the same value"
+        );
+
+        let home = paths::home_dir().to_str().expect("utf-8 home").to_string();
+        set_directory(&home, cx);
+        assert!(refusal_noticed(&fixture, cx), "a second bad value");
+
+        set_directory("/custom/scratches", cx);
+        assert!(
+            !refusal_noticed(&fixture, cx),
+            "gone once the folder is good"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_refused_folder_is_not_told_while_scratches_are_off(cx: &mut TestAppContext) {
+        let _turn = NoticeTurn::take();
+        let (fixture, cx) = fixture(cx).await;
+        let set_enabled = |enabled: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                set_scratches(
+                    cx,
+                    ZenithScratchesSettingsContent {
+                        enabled: Some(enabled),
+                        directory: Some("/".to_string()),
+                        ..Default::default()
+                    },
+                )
+            });
+            cx.run_until_parked();
+        };
+        set_enabled(false, cx);
+        assert!(!refusal_noticed(&fixture, cx));
+        set_enabled(true, cx);
+        assert!(refusal_noticed(&fixture, cx));
+        set_enabled(false, cx);
+        assert!(!refusal_noticed(&fixture, cx));
+        set_directory("/custom/scratches", cx);
+    }
+
+    #[gpui::test]
+    async fn a_link_to_home_is_refused(cx: &mut TestAppContext) {
+        let _turn = NoticeTurn::take();
+        let (fixture, cx) = fixture(cx).await;
+        fixture
+            .fs
+            .insert_symlink("/shortcut", paths::home_dir().clone())
+            .await;
+        set_directory("/shortcut", cx);
+        assert_eq!(cx.update(|_, cx| store_dir(cx)), default_store_dir());
+        assert!(refusal_noticed(&fixture, cx));
+        fixture
+            .panel
+            .read_with(cx, |panel, _| assert_eq!(panel.dir, default_store_dir()));
+
+        set_directory("/custom/scratches", cx);
+        assert_eq!(
+            cx.update(|_, cx| store_dir(cx)),
+            PathBuf::from("/custom/scratches")
+        );
+        assert!(!refusal_noticed(&fixture, cx));
     }
 
     #[test]

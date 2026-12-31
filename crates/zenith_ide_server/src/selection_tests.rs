@@ -6,15 +6,97 @@ use crate::{
     ws::{self, Call},
 };
 use editor::{Editor, MultiBuffer, actions::SelectAll};
+use fs::RemoveOptions;
 use futures::channel::{mpsc, oneshot};
-use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, Render, SharedString, Task, TestAppContext, VisualTestContext,
+    WeakEntity, Window,
+};
 use language::{Capability, Language, LanguageConfig, LanguageMatcher, Point};
 use project::Project;
 use serde_json::{Value, json};
 use settings::SettingsStore;
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use util::rel_path::rel_path;
-use workspace::{AppState, MultiWorkspace, Workspace, item::test::TestItem};
+use workspace::{
+    AppState, Item, MultiWorkspace, SaveIntent, SerializableItem, Workspace, WorkspaceId,
+    item::test::TestItem,
+};
+
+/// A tab saved as a terminal is, which is all the server knows a terminal by.
+struct FakeTerminal(FocusHandle);
+
+impl Focusable for FakeTerminal {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl EventEmitter<()> for FakeTerminal {}
+
+impl Render for FakeTerminal {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+impl Item for FakeTerminal {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "Terminal".into()
+    }
+}
+
+impl SerializableItem for FakeTerminal {
+    fn serialized_item_kind() -> &'static str {
+        "Terminal"
+    }
+
+    fn cleanup(
+        _: WorkspaceId,
+        _: Vec<u64>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        Task::ready(Ok(()))
+    }
+
+    fn deserialize(
+        _: Entity<Project>,
+        _: WeakEntity<Workspace>,
+        _: WorkspaceId,
+        _: u64,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<anyhow::Result<Entity<Self>>> {
+        Task::ready(Err(anyhow::anyhow!("never restored")))
+    }
+
+    fn serialize(
+        &mut self,
+        _: &mut Workspace,
+        _: u64,
+        _: bool,
+        _: &mut Context<Self>,
+    ) -> Option<Task<anyhow::Result<()>>> {
+        None
+    }
+
+    fn should_serialize(&self, _: &()) -> bool {
+        false
+    }
+}
+
+/// Opens a terminal tab and makes it the active item.
+pub(crate) fn open_terminal(f: &Fixture, cx: &mut VisualTestContext) {
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(|cx| FakeTerminal(cx.focus_handle()));
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+}
 
 pub(crate) struct Fixture {
     pub(crate) workspace: Entity<Workspace>,
@@ -31,6 +113,7 @@ pub(crate) async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestC
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         workspace::init(app_state.clone(), cx);
         editor::init(cx);
+        workspace::register_serializable_item::<FakeTerminal>(cx);
         crate::init(cx);
         cx.set_global(LockDirOverride(ide_dir));
         cx.set_global(CallsTap(Vec::new()));
@@ -261,6 +344,10 @@ fn set_scratches(folder: &str, cx: &mut VisualTestContext) {
 pub(crate) async fn insert_scratches(f: &Fixture, tree: Value, cx: &mut VisualTestContext) {
     set_scratches(SCRATCHES, cx);
     let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    // The guard resolves both, and refuses every scratch without them.
+    for folder in [paths::home_dir(), paths::data_dir()] {
+        fs.as_fake().insert_tree(folder, json!({})).await;
+    }
     fs.as_fake().insert_tree(SCRATCHES, tree).await;
     cx.run_until_parked();
 }
@@ -732,24 +819,38 @@ async fn outside_private_glob_that_starts_at_a_folder(cx: &mut TestAppContext) {
     }
 }
 
-/// A scratches folder set above a project: a link to a project file obeys the project's rules.
+/// A project folder among the scratches: a link to one of its files obeys the project's rules.
 #[gpui::test]
 async fn scratch_link_into_a_project_obeys_its_rules(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
-    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
-    fs.as_fake()
-        .insert_tree(
-            "/dir/.zed",
-            json!({ "settings.json": r#"{ "private_files": ["secret/**"] }"# }),
-        )
-        .await;
-    fs.as_fake()
-        .insert_tree("/dir/secret", json!({ "key.txt": "k\n" }))
-        .await;
-    fs.as_fake().insert_tree("/links", json!({})).await;
-    insert_link(&f, "/links/plain.txt", "/dir/secret/key.txt", cx).await;
-    set_scratches("/", cx);
-    open_outside(&f, "/links", "plain.txt", cx).await;
+    insert_scratches(
+        &f,
+        json!({
+            "links": {},
+            "repo": {
+                ".zed": { "settings.json": r#"{ "private_files": ["secret/**"] }"# },
+                "secret": { "key.txt": "k\n" },
+            },
+        }),
+        cx,
+    )
+    .await;
+    f.project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(format!("{SCRATCHES}/repo"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let links = format!("{SCRATCHES}/links");
+    insert_link(
+        &f,
+        &format!("{links}/plain.txt"),
+        &format!("{SCRATCHES}/repo/secret/key.txt"),
+        cx,
+    )
+    .await;
+    open_outside(&f, &links, "plain.txt", cx).await;
     assert_eq!(
         call(&mut f, cx, "getCurrentSelection"),
         failure("path is private")
@@ -772,17 +873,326 @@ async fn latest_outside_selection_ends_at_another_editor(cx: &mut TestAppContext
         call(&mut f, cx, "getLatestSelection"),
         failure("path is outside the project")
     );
-    // A tab that is not an editor, such as a terminal, keeps it.
+    // A terminal does not bring back a scratch that was left.
+    open_terminal(&f, cx);
+    assert_eq!(
+        call(&mut f, cx, "getLatestSelection"),
+        failure("path is outside the project")
+    );
+    let mut late = connect(&mut f, cx);
+    assert_eq!(notes(&mut late), Vec::<Value>::new());
+    // Back on the scratch, then to the terminal: it keeps it.
     f.workspace.update_in(cx, |workspace, window, cx| {
-        let item = cx.new(TestItem::new);
-        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        workspace.activate_item(&x, true, true, window, cx);
     });
     cx.run_until_parked();
+    open_terminal(&f, cx);
     let latest = call(&mut f, cx, "getLatestSelection");
     assert_eq!(latest["filePath"], SCRATCH_X);
     assert_eq!(latest["text"], "out");
     let mut late = connect(&mut f, cx);
     assert_eq!(notes(&mut late)[0]["params"]["filePath"], SCRATCH_X);
+}
+
+/// A tab that is neither an editor nor a terminal, such as the settings page.
+#[gpui::test]
+async fn any_other_tab_ends_the_scratch_selection(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
+    // Left before the debounce ran out: the new selection is not pushed, and the one sent on
+    // connecting is taken back.
+    open_other_tab(&f, cx);
+    settle(cx);
+    assert_eq!(notes(&mut outbox), [x_withdrawn(0)]);
+    assert_eq!(
+        call(&mut f, cx, "getLatestSelection"),
+        failure("path is outside the project")
+    );
+    let mut late = connect(&mut f, cx);
+    assert_eq!(notes(&mut late), Vec::<Value>::new());
+}
+
+/// A tab that is neither an editor nor a terminal, made the active item.
+fn open_other_tab(f: &Fixture, cx: &mut VisualTestContext) {
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// What takes back the pushed selection of `x.txt`, which started at `character` of line 0.
+fn x_withdrawn(character: u32) -> Value {
+    let point = json!({"line": 0, "character": character});
+    selection_changed(json!({
+        "text": "",
+        "filePath": SCRATCH_X,
+        "fileUrl": "file:///Users/me/Library/Application%20Support/Zenith/scratches/x.txt",
+        "selection": {"start": point, "end": point, "isEmpty": true},
+    }))
+}
+
+fn paths_of(notes: Vec<Value>) -> Vec<Value> {
+    notes
+        .into_iter()
+        .map(|note| note["params"]["filePath"].clone())
+        .collect()
+}
+
+fn activate(f: &Fixture, editor: &Entity<Editor>, cx: &mut VisualTestContext) {
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(editor, true, true, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn leaving_a_pushed_scratch_takes_it_back_once(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    let mut first = connect(&mut f, cx);
+    select(&x, cx, Point::new(0, 1)..Point::new(0, 3));
+    settle(cx);
+    let mut late = connect(&mut f, cx);
+    notes(&mut first);
+    notes(&mut late);
+    open_other_tab(&f, cx);
+    assert_eq!(notes(&mut first), [x_withdrawn(1)]);
+    assert_eq!(notes(&mut late), [x_withdrawn(1)]);
+    open_other_tab(&f, cx);
+    settle(cx);
+    assert_eq!(notes(&mut first), Vec::<Value>::new());
+}
+
+/// A next file that is pushed replaces the scratch; one that is refused does not.
+#[gpui::test]
+async fn a_next_file_takes_the_scratch_back_only_when_not_pushed(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    open(&f, ".env", cx).await;
+    settle(cx);
+    assert_eq!(notes(&mut outbox), [x_withdrawn(0)]);
+    activate(&f, &x, cx);
+    settle(cx);
+    notes(&mut outbox);
+    open(&f, "b.php", cx).await;
+    settle(cx);
+    assert_eq!(paths_of(notes(&mut outbox)), ["/dir/b.php"]);
+    open_other_tab(&f, cx);
+    settle(cx);
+    assert_eq!(notes(&mut outbox), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn nothing_is_taken_back_without_a_push_or_for_a_terminal(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let mut outbox = connect(&mut f, cx);
+    let x = open_x(&f, cx).await;
+    // Left before the debounce ran out: nothing was pushed.
+    open_other_tab(&f, cx);
+    settle(cx);
+    assert_eq!(notes(&mut outbox), Vec::<Value>::new());
+    activate(&f, &x, cx);
+    settle(cx);
+    assert_eq!(paths_of(notes(&mut outbox)), [SCRATCH_X]);
+    open_terminal(&f, cx);
+    settle(cx);
+    assert_eq!(notes(&mut outbox), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn only_clients_that_got_the_scratch_are_told_to_drop_it(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    let mut told = connect(&mut f, cx);
+    let b = open(&f, "b.php", cx).await;
+    select(&b, cx, Point::new(0, 0)..Point::new(0, 3));
+    settle(cx);
+    activate(&f, &x, cx);
+    settle(cx);
+    open_terminal(&f, cx);
+    // Connecting at the terminal gets the latest selection, which is `b.php`'s.
+    let mut other = connect(&mut f, cx);
+    assert_eq!(paths_of(notes(&mut other)), ["/dir/b.php"]);
+    notes(&mut told);
+    open_other_tab(&f, cx);
+    assert_eq!(notes(&mut told), [x_withdrawn(0)]);
+    assert_eq!(notes(&mut other), Vec::<Value>::new());
+}
+
+/// The kept copies of the outboxes must not hold a forgotten connection open.
+#[gpui::test]
+async fn forgetting_approvals_lets_the_scratch_outboxes_go(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    open_x(&f, cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    let server = cx
+        .update(|_, cx| cx.global::<ServerTap>().0[0].clone())
+        .upgrade()
+        .expect("server is alive");
+    server.update(cx, |server, cx| server.forget_approvals(cx));
+    cx.run_until_parked();
+    assert!(matches!(outbox.try_recv(), Err(mpsc::TryRecvError::Closed)));
+}
+
+/// The test still holds the editor, as a Markdown preview would.
+#[gpui::test]
+async fn a_scratch_closed_at_a_terminal_is_left(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    let mut outbox = connect(&mut f, cx);
+    select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
+    settle(cx);
+    open_terminal(&f, cx);
+    // The control: still open behind the terminal.
+    assert_eq!(call(&mut f, cx, "getLatestSelection")["text"], "out");
+    notes(&mut outbox);
+    let pane = f
+        .workspace
+        .read_with(cx, |workspace, _| workspace.active_pane().clone());
+    pane.update_in(cx, |pane, window, cx| {
+        pane.close_item_by_id(x.entity_id(), SaveIntent::Skip, window, cx)
+    })
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        call(&mut f, cx, "getLatestSelection"),
+        failure("path is outside the project")
+    );
+    assert_eq!(notes(&mut outbox), [x_withdrawn(0)]);
+}
+
+/// The path check takes several steps; the user leaves after the first.
+#[gpui::test]
+async fn a_scratch_left_during_the_check_is_not_reported(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
+    cx.run_until_parked();
+    let (reply, mut rx) = oneshot::channel();
+    f.calls
+        .try_send(Call::Tool {
+            client: "client".into(),
+            conn: 0,
+            generation: 0,
+            name: "getLatestSelection".into(),
+            args: json!({}),
+            reply,
+        })
+        .unwrap();
+    cx.executor().tick();
+    open_other_tab(&f, cx);
+    let found = rx.try_recv().unwrap().unwrap();
+    assert_eq!(found, failure("path is outside the project"));
+}
+
+/// The control of the one above: a terminal is where Claude Code is asked from.
+#[gpui::test]
+async fn terminal_tab_keeps_the_scratch_selection(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let x = open_x(&f, cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
+    open_terminal(&f, cx);
+    settle(cx);
+    let sent: Vec<Value> = notes(&mut outbox)
+        .into_iter()
+        .map(|note| note["params"]["text"].clone())
+        .collect();
+    assert_eq!(sent, ["out"]);
+    assert_eq!(call(&mut f, cx, "getLatestSelection")["text"], "out");
+    let mut late = connect(&mut f, cx);
+    assert_eq!(notes(&mut late)[0]["params"]["filePath"], SCRATCH_X);
+}
+
+/// `/`, the home folder and a folder above Zenith's data are not scratches folders: nothing
+/// outside the project is shared, not even a file of the default one.
+#[gpui::test]
+async fn too_wide_scratches_folder_shares_nothing(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    open_x(&f, cx).await;
+    // The control: the folder that holds it shares it.
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection")["filePath"],
+        SCRATCH_X
+    );
+    let above_data = paths::data_dir()
+        .parent()
+        .and_then(|folder| folder.to_str())
+        .expect("the data folder has a parent")
+        .to_string();
+    let home = paths::home_dir().to_str().expect("utf-8 home").to_string();
+    for folder in ["/".to_string(), home.clone(), above_data.clone()] {
+        set_scratches(&folder, cx);
+        assert_eq!(
+            call(&mut f, cx, "getCurrentSelection"),
+            failure("path is outside the project"),
+            "{folder}"
+        );
+    }
+    set_scratches(SCRATCHES, cx);
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    // Without the data folder there is nothing to compare with: nothing is shared.
+    fs.remove_dir(
+        paths::data_dir(),
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is outside the project")
+    );
+    // A data folder that is a link elsewhere: the folder above the link is still refused.
+    fs.as_fake().insert_tree("/elsewhere/data", json!({})).await;
+    insert_link(
+        &f,
+        paths::data_dir().to_str().expect("utf-8 data folder"),
+        "/elsewhere/data",
+        cx,
+    )
+    .await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection")["filePath"],
+        SCRATCH_X
+    );
+    fs.as_fake()
+        .insert_file(format!("{above_data}/notes.txt"), b"mine\n".to_vec())
+        .await;
+    set_scratches(&above_data, cx);
+    open_outside(&f, &above_data, "notes.txt", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is outside the project")
+    );
+    // A file that does lie in the home folder is refused too.
+    fs.as_fake()
+        .insert_file(format!("{home}/notes.txt"), b"mine\n".to_vec())
+        .await;
+    set_scratches(&home, cx);
+    open_outside(&f, &home, "notes.txt", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is outside the project")
+    );
+    // A link with a narrow name that resolves to a wide folder.
+    insert_link(&f, "/shortcut", &home, cx).await;
+    set_scratches("/shortcut", cx);
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is outside the project")
+    );
 }
 
 #[gpui::test]

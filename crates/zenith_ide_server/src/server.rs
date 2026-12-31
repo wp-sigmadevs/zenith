@@ -12,7 +12,7 @@ use crate::{
     },
     mention::mention,
     open_diff, rpc,
-    selection::selection,
+    selection::{is_terminal, selection, withdrawal},
     status::{IdeStatus, StatusKind},
     token,
     tools::{self, Caller},
@@ -27,10 +27,11 @@ use futures::{
     stream::FuturesUnordered,
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, Global, SharedString, Subscription,
-    Task, WeakEntity,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, SharedString,
+    Subscription, Task, WeakEntity,
 };
 use project::{DisableAiSettings, Project};
+use serde_json::Value;
 use settings::{Settings as _, SettingsStore};
 use smol::net::TcpListener;
 use std::{
@@ -416,6 +417,14 @@ struct Started {
     http_error: Option<SharedString>,
 }
 
+/// The scratch selection clients were pushed and have not been told to forget.
+struct PushedScratch {
+    editor: EntityId,
+    /// The notification that takes it back.
+    empty: Arc<str>,
+    to: Vec<mpsc::Sender<Arc<str>>>,
+}
+
 struct Running {
     // At least one of the two transports exists.
     ws: Option<WsPart>,
@@ -424,6 +433,8 @@ struct Running {
     _conns: Conns,
     // Outbox of every client that has said `initialized`; dropping them closes the connections.
     clients: Vec<mpsc::Sender<Arc<str>>>,
+    // Holds clones of those outboxes, so it is cleared with them: a forgotten connection closes.
+    scratch: Option<PushedScratch>,
     // The answers given so far, by `consent::key`; they end with this server run.
     session: HashMap<String, Consent>,
     // Clients waiting for an answer, oldest first.
@@ -461,6 +472,11 @@ pub(crate) struct IdeServer {
     pub(crate) window: AnyWindowHandle,
     /// The editor whose selection changed last; it may no longer be the active item.
     pub(crate) last_editor: Option<WeakEntity<Editor>>,
+    /// The editor of the last item that was active, terminals aside: the only one a scratch may
+    /// still be reported from.
+    pub(crate) held_editor: Option<EntityId>,
+    // That item: a closed tab is left, though something else may keep its editor alive.
+    held_item: Option<EntityId>,
     running: Option<Running>,
     // One sender per open wait (a tool call waiting for the user). Clearing the list cancels every
     // wait; it lives here, not in `Running`, so turning the server off and `forget_approvals`
@@ -634,6 +650,7 @@ impl IdeServer {
         if let Some(running) = &mut self.running {
             running.session.clear();
             running.clients.clear();
+            running.scratch = None;
             running.revoked.fetch_add(1, Ordering::SeqCst);
         }
         cx.notify();
@@ -786,6 +803,8 @@ impl IdeServer {
             workspace: workspace.downgrade(),
             window,
             last_editor: None,
+            held_editor: None,
+            held_item: None,
             running: None,
             waits: Vec::new(),
             diffs: Vec::new(),
@@ -1009,6 +1028,7 @@ impl IdeServer {
                 http,
                 _conns: conns,
                 clients: Vec::new(),
+                scratch: None,
                 session: HashMap::new(),
                 pending: VecDeque::new(),
                 cap_logged: false,
@@ -1144,10 +1164,23 @@ impl IdeServer {
     }
 
     fn follow_active_editor(&mut self, workspace: &Entity<Workspace>, cx: &mut Context<Self>) {
-        let editor = workspace
-            .read(cx)
-            .active_item(cx)
-            .and_then(|item| item.act_as::<Editor>(cx));
+        let item = workspace.read(cx).active_item(cx);
+        let editor = item.as_ref().and_then(|item| item.act_as::<Editor>(cx));
+        if item
+            .as_ref()
+            .is_some_and(|item| is_terminal(item.as_ref(), cx))
+        {
+            let workspace = workspace.read(cx);
+            let open = self
+                .held_item
+                .is_some_and(|held| workspace.items(cx).any(|item| item.item_id() == held));
+            if !open {
+                self.held_editor = None;
+            }
+        } else {
+            self.held_editor = editor.as_ref().map(|editor| editor.entity_id());
+            self.held_item = item.map(|item| item.item_id());
+        }
         self._editor_sub = editor.as_ref().map(|editor| {
             cx.subscribe(editor, |this, editor, event, cx| {
                 if matches!(event, EditorEvent::SelectionsChanged { .. }) {
@@ -1156,8 +1189,10 @@ impl IdeServer {
                 }
             })
         });
-        if let Some(editor) = editor {
-            self.schedule(editor.downgrade(), cx);
+        match editor {
+            Some(editor) => self.schedule(editor.downgrade(), cx),
+            // No push will follow.
+            None => self.withdraw_left_scratch(),
         }
     }
 
@@ -1172,24 +1207,76 @@ impl IdeServer {
             return;
         }
         let project = self.project.clone();
-        let workspace = self.workspace.clone();
+        let id = editor.entity_id();
         self.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SELECTION_DEBOUNCE).await;
-            let Ok(params) = selection(editor, project, workspace, cx).await else {
-                return;
-            };
-            let note = rpc::notification("selection_changed", params);
-            this.update(cx, |this, cx| {
-                if let Some(running) = &mut this.running {
-                    let before = running.clients.len();
-                    broadcast(&mut running.clients, &note);
-                    if running.clients.len() != before {
-                        cx.notify();
-                    }
-                }
+            let found = selection(editor, project, this.clone(), cx).await;
+            this.update(cx, |this, cx| match found {
+                Ok((params, scratch)) => this.push_to_all(id, params, scratch, cx),
+                Err(_) => this.withdraw_left_scratch(),
             })
             .ok();
         }));
+    }
+
+    /// Pushes a selection to every client, noting them as told when its file is a scratch.
+    fn push_to_all(
+        &mut self,
+        editor: EntityId,
+        params: Value,
+        scratch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let empty = scratch.then(|| rpc::notification("selection_changed", withdrawal(&params)));
+        let before = running.clients.len();
+        broadcast(
+            &mut running.clients,
+            &rpc::notification("selection_changed", params),
+        );
+        running.scratch = empty.map(|empty| PushedScratch {
+            editor,
+            empty,
+            to: running.clients.clone(),
+        });
+        if running.clients.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// `client` alone was pushed the selection of the scratch in `editor`.
+    fn note_told(&mut self, editor: EntityId, empty: Arc<str>, client: mpsc::Sender<Arc<str>>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        match &mut running.scratch {
+            Some(pushed) if pushed.editor == editor => {
+                if !pushed.to.iter().any(|told| told.same_receiver(&client)) {
+                    pushed.to.push(client);
+                }
+            }
+            other => {
+                *other = Some(PushedScratch {
+                    editor,
+                    empty,
+                    to: vec![client],
+                })
+            }
+        }
+    }
+
+    /// Sends one empty selection to those told of a scratch the user has since left.
+    fn withdraw_left_scratch(&mut self) {
+        let held = self.held_editor;
+        if let Some(running) = &mut self.running
+            && let Some(mut pushed) = running
+                .scratch
+                .take_if(|pushed| Some(pushed.editor) != held)
+        {
+            broadcast(&mut pushed.to, &pushed.empty);
+        }
     }
 
     /// Sends the editor's newest selection as `at_mentioned` to every connected, approved client,
@@ -1222,9 +1309,8 @@ impl IdeServer {
             return notice(MENTION_NO_EDITOR);
         };
         let project = self.project.clone();
-        let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
-            let found = match mention(editor, project, workspace, cx).await {
+            let found = match mention(editor, project, this.clone(), cx).await {
                 Ok(found) => found,
                 Err(refusal) => return Some(refusal),
             };
@@ -1268,11 +1354,19 @@ impl IdeServer {
             return;
         };
         let project = self.project.clone();
-        let workspace = self.workspace.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(params) = selection(editor, project, workspace, cx).await {
-                outbox
-                    .try_send(rpc::notification("selection_changed", params))
+        let id = editor.entity_id();
+        cx.spawn(async move |this, cx| {
+            let Ok((params, scratch)) = selection(editor, project, this.clone(), cx).await else {
+                return;
+            };
+            let empty =
+                scratch.then(|| rpc::notification("selection_changed", withdrawal(&params)));
+            if outbox
+                .try_send(rpc::notification("selection_changed", params))
+                .is_ok()
+                && let Some(empty) = empty
+            {
+                this.update(cx, |this, _| this.note_told(id, empty, outbox))
                     .ok();
             }
         })

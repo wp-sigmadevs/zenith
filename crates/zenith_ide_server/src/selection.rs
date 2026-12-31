@@ -4,12 +4,13 @@
 //! or huge is refused.
 
 use crate::paths_guard::{self, PathError};
+use crate::server::IdeServer;
 use editor::Editor;
 use gpui::{App, AsyncApp, Entity, WeakEntity};
 use project::{Project, ProjectPath};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use workspace::Workspace;
+use workspace::ItemHandle;
 
 /// Largest selection text sent, in bytes.
 pub const MAX_TEXT: usize = 1 << 20;
@@ -38,6 +39,14 @@ impl Picked {
     /// Exactly one buffer that has no file: a new file that was never saved.
     pub(crate) fn is_untitled(&self) -> bool {
         matches!(self.files.as_slice(), [None])
+    }
+
+    /// Whether the one file selected in lies outside the project's folders, from where only a
+    /// scratch passes the guard. A worktree that has gone counts as outside.
+    fn outside_project(&self, project: &Project, cx: &App) -> bool {
+        matches!(self.files.as_slice(), [Some(path)] if project
+            .worktree_for_id(path.worktree_id, cx)
+            .is_none_or(|tree| !tree.read(cx).is_visible()))
     }
 }
 
@@ -109,34 +118,66 @@ pub(crate) fn pick_with(editor: &Editor, cx: &App, want_text: bool) -> Picked {
     picked
 }
 
-/// Whether `editor` may be reported when it holds a scratch: not while the active item
-/// is another editor, since the user has moved on. An active item that is not an editor (Claude
-/// Code in a terminal tab) keeps it. Fails closed without a workspace.
-pub(crate) fn may_leave_project(
-    editor: &WeakEntity<Editor>,
-    workspace: &WeakEntity<Workspace>,
-    cx: &App,
-) -> bool {
-    let Some(workspace) = workspace.upgrade() else {
-        return false;
-    };
-    let active = workspace
-        .read(cx)
-        .active_item(cx)
-        .and_then(|item| item.act_as::<Editor>(cx));
-    active.is_none_or(|active| active.entity_id() == editor.entity_id())
+/// Whether `item` is a terminal tab, told by the kind it is saved as, so that this crate does
+/// not depend on the terminal view.
+pub(crate) fn is_terminal(item: &dyn ItemHandle, cx: &App) -> bool {
+    item.to_serializable_item_handle(cx)
+        .is_some_and(|item| item.serialized_item_kind() == "Terminal")
 }
 
-/// `{text, filePath, fileUrl, selection}` for the editor's selection, or the reason it is not
-/// sent. Every touched file must pass the path guard; private beats outside beats the rest.
+/// Whether `editor` may be reported when it holds a scratch: only while it is the last item that
+/// was active, terminals aside. Any other item becoming active means the user has left it; a
+/// terminal does not, since that is where Claude Code is asked. Fails closed without a server.
+pub(crate) fn may_leave_project(
+    editor: &WeakEntity<Editor>,
+    server: &WeakEntity<IdeServer>,
+    cx: &App,
+) -> bool {
+    server
+        .upgrade()
+        .is_some_and(|server| server.read(cx).held_editor == Some(editor.entity_id()))
+}
+
+/// Run once [`guarded_link`] has passed: its checks take time. Returns whether the file is a
+/// scratch, and refuses one the user has left meanwhile.
+pub(crate) fn recheck_scratch(
+    picked: &Picked,
+    editor: &WeakEntity<Editor>,
+    project: &Entity<Project>,
+    server: &WeakEntity<IdeServer>,
+    cx: &mut AsyncApp,
+) -> Result<bool, String> {
+    cx.update(|cx| {
+        let scratch = picked.outside_project(project.read(cx), cx);
+        if scratch && !may_leave_project(editor, server, cx) {
+            return Err(PathError::OutsideProject.message().to_string());
+        }
+        Ok(scratch)
+    })
+}
+
+/// The empty selection that takes back `params`, a selection pushed before: same file, no text.
+pub(crate) fn withdrawal(params: &Value) -> Value {
+    let start = &params["selection"]["start"];
+    json!({
+        "text": "",
+        "filePath": params["filePath"],
+        "fileUrl": params["fileUrl"],
+        "selection": {"start": start, "end": start, "isEmpty": true},
+    })
+}
+
+/// `{text, filePath, fileUrl, selection}` for the editor's selection and whether its file is a
+/// scratch, or the reason it is not sent. Every touched file must pass the path guard; private
+/// beats outside beats the rest.
 pub(crate) async fn selection(
     editor: WeakEntity<Editor>,
     project: Entity<Project>,
-    workspace: WeakEntity<Workspace>,
+    server: WeakEntity<IdeServer>,
     cx: &mut AsyncApp,
-) -> Result<Value, String> {
+) -> Result<(Value, bool), String> {
     let picked = cx.update(|cx| {
-        let outside = may_leave_project(&editor, &workspace, cx);
+        let outside = may_leave_project(&editor, &server, cx);
         editor
             .upgrade()
             .map(|editor| (pick(editor.read(cx), cx), outside))
@@ -145,6 +186,7 @@ pub(crate) async fn selection(
         return Err("No selection available".into());
     };
     let link = guarded_link(&picked, &project, outside, cx).await?;
+    let scratch = recheck_scratch(&picked, &editor, &project, &server, cx)?;
     if picked.too_large {
         return Err("selection too large".into());
     }
@@ -152,7 +194,7 @@ pub(crate) async fn selection(
     let url = url::Url::from_file_path(&link)
         .map_err(|()| PathError::OutsideProject.message().to_string())?;
     let point = |(line, character): (u32, u32)| json!({"line": line, "character": character});
-    Ok(json!({
+    let params = json!({
         "text": picked.text,
         "filePath": file_path,
         "fileUrl": url.as_str(),
@@ -161,7 +203,8 @@ pub(crate) async fn selection(
             "end": point(picked.end),
             "isEmpty": picked.start == picked.end,
         },
-    }))
+    });
+    Ok((params, scratch))
 }
 
 /// The absolute path (the link, not its target) of the one file `picked` touches, once every

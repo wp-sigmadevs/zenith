@@ -11,7 +11,7 @@ use crate::{
     },
     selection_tests::{
         Fixture, Outbox, SCRATCHES, connect, insert_scratches, notes, open, open_hidden,
-        open_multi, open_outside, open_untitled, select, select_all, settle, setup,
+        open_multi, open_outside, open_terminal, open_untitled, select, select_all, settle, setup,
     },
     server::{
         IdeServer, MENTION_AI_OFF, MENTION_NO_CLIENT, MENTION_NO_EDITOR, MENTION_OFF,
@@ -355,12 +355,40 @@ async fn mention_of_an_outside_editor_ends_at_another_editor(cx: &mut gpui::Test
         Some("path is outside the project")
     );
     assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+    // A terminal does not bring back a scratch that was left.
+    open_terminal(&f, cx);
+    assert_eq!(
+        send(Some(&x), cx).as_deref(),
+        Some("path is outside the project")
+    );
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+    // Back on the scratch, then to the terminal: it sends.
     f.workspace.update_in(cx, |workspace, window, cx| {
-        let item = cx.new(TestItem::new);
-        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        workspace.activate_item(&x, true, true, window, cx);
     });
     cx.run_until_parked();
+    open_terminal(&f, cx);
     assert_eq!(send(Some(&x), cx).as_deref(), Some(MENTION_SENT));
+}
+
+/// The path check takes several steps; the user leaves after the first.
+#[gpui::test]
+async fn mention_of_a_scratch_left_during_the_check(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(&f, json!({ "x.txt": "outside\n" }), cx).await;
+    let x = open_outside(&f, SCRATCHES, "x.txt", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    let workspace = f.workspace.clone();
+    let found = send_after(Some(&x), cx, |cx| {
+        cx.executor().tick();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let item = cx.new(TestItem::new);
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
+    });
+    assert_eq!(found.as_deref(), Some("path is outside the project"));
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
 }
 
 #[gpui::test]

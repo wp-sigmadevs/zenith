@@ -4,7 +4,7 @@
 
 use crate::paths_guard::PathError;
 use crate::selection::{self, guarded_link};
-use crate::server::MENTION_NO_EDITOR;
+use crate::server::{IdeServer, MENTION_NO_EDITOR};
 use editor::Editor;
 use gpui::{App, AsyncApp, Entity, WeakEntity};
 use project::Project;
@@ -72,11 +72,11 @@ pub(crate) struct Mention {
 pub(crate) async fn mention(
     editor: WeakEntity<Editor>,
     project: Entity<Project>,
-    workspace: WeakEntity<Workspace>,
+    server: WeakEntity<IdeServer>,
     cx: &mut AsyncApp,
 ) -> Result<Mention, String> {
     let picked = cx.update(|cx| {
-        let outside = selection::may_leave_project(&editor, &workspace, cx);
+        let outside = selection::may_leave_project(&editor, &server, cx);
         let editor = editor.upgrade()?;
         Some((selection::pick_with(editor.read(cx), cx, false), outside))
     });
@@ -100,6 +100,7 @@ pub(crate) async fn mention(
     if picked.deleted {
         return Err(MENTION_DELETED.into());
     }
+    selection::recheck_scratch(&picked, &editor, &project, &server, cx)?;
     let params = mention_params(
         utf8_path(&link)?,
         picked.start,
