@@ -10,6 +10,13 @@
 | Upstream lines | 0 |
 | Crates | `zenith_wordpress` (existing). Reads `editor`, `markdown`, `url` (workspace deps already in the tree) |
 
+> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open. Sections 2 and 5 describe the code before the build.
+>
+> - Implemented in `crates/zenith_wordpress`; settings `zenith.wordpress.enabled`, `zenith.wordpress.dock` (default `right`).
+> - Built: panel title and header with options menu, filter, re-index, chips with counts, column header, pattern badge, jump tooltip, footer with core version, progress, empty and unread-files states, `ZenithHook` icon, default width 460.
+> - Deviations: an unread-files card ("Could not read N files") is built, unlike D4. No section tabs (D2).
+> - Not built: gutter marks, hook hover, REST / Blocks / Enqueue, "Set WordPress core path…".
+
 Verified against `/Users/radiustheme/GithubRepos/zed`, branch `develop` @ `e18075c028`. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::` (UI-00-01-NAMES.md).
 
 ## 1. Target (what the board shows)

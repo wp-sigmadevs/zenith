@@ -287,6 +287,10 @@ pub struct WordPressIndex {
     core_versions: BTreeMap<PathBuf, String>,
     /// PHP files that could not be opened or are too large.
     unread: BTreeSet<PathBuf>,
+    /// Those of `unread` that no editor could open either: broken links, pipes and devices.
+    unopenable: BTreeSet<PathBuf>,
+    /// PHP files past the cap on files per project folder, so left out.
+    capped: BTreeSet<PathBuf>,
 }
 
 impl Default for WordPressIndex {
@@ -302,7 +306,8 @@ pub struct HookSummary {
     pub kind: HookKind,
     /// For a pattern, its own listeners and those of the names it covers.
     pub listeners: usize,
-    /// The names a pattern covers were not counted, so `listeners` holds its own only.
+    /// The names a pattern covers were not counted (its fixed start is too short to match, or
+    /// there were too many names to look at), so `listeners` holds its own only.
     pub uncounted: bool,
     pub definitions: usize,
     /// The name is a dynamic one.
@@ -327,6 +332,8 @@ impl WordPressIndex {
             hook_cap,
             core_versions: BTreeMap::new(),
             unread: BTreeSet::new(),
+            unopenable: BTreeSet::new(),
+            capped: BTreeSet::new(),
         }
     }
 
@@ -439,6 +446,8 @@ impl WordPressIndex {
     pub fn remove_file(&mut self, file_path: &Path) {
         self.core_versions.remove(file_path);
         self.unread.remove(file_path);
+        self.unopenable.remove(file_path);
+        self.capped.remove(file_path);
         for name in self.indexed_files.remove(file_path).unwrap_or_default() {
             if let Some(defs) = self.definitions_by_name.get_mut(&name) {
                 let before = defs.len();
@@ -468,6 +477,8 @@ impl WordPressIndex {
         self.indexed_files.retain(|file, _| !gone(file));
         self.core_versions.retain(|file, _| !gone(file));
         self.unread.retain(|file| !gone(file));
+        self.unopenable.retain(|file| !gone(file));
+        self.capped.retain(|file| !gone(file));
         let mut removed = 0;
         for defs in self.definitions_by_name.values_mut() {
             let before = defs.len();
@@ -541,7 +552,8 @@ impl WordPressIndex {
     /// How many listeners of fixed names each pattern covers, and how many names were looked
     /// at to say so. Patterns with the same start and end are counted once. Those that share a
     /// long start could still cost names times patterns, so the looking stops at
-    /// [`MAX_PATTERN_STEPS`], and a pattern not counted by then has `None`.
+    /// [`MAX_PATTERN_STEPS`]. A pattern not counted by then has `None`, and so has one whose
+    /// start is too short to match anything.
     fn pattern_listeners<'a>(
         &'a self,
         patterns: &BTreeMap<&'a str, &'a NamePattern>,
@@ -551,6 +563,7 @@ impl WordPressIndex {
         let mut steps = 0;
         for (&name, &pattern) in patterns {
             if !is_matchable(pattern) {
+                covered.insert(name, None);
                 continue;
             }
             let count = *counted
@@ -986,7 +999,15 @@ fn comment_open_after(line: &str, mut open: bool) -> bool {
             if byte == b'#' || (byte == b'/' && next == Some(b'/')) {
                 break;
             }
-            if byte == b'/' && next == Some(b'*') {
+            // Not every closing quote is on this line: text that ends a string from an earlier
+            // line, a heredoc or HTML may hold `/*`. A comment starts only after these.
+            if byte == b'/'
+                && next == Some(b'*')
+                && at
+                    .checked_sub(1)
+                    .and_then(|before| bytes.get(before))
+                    .is_none_or(|before| b" \t;,(){}[]=".contains(before))
+            {
                 open = true;
                 at += 1;
             }
@@ -2160,12 +2181,16 @@ add_action('wp_footer', function() { echo 'footer'; });
         let summaries = index.hook_summaries();
         let row = |name: &str| {
             let hook = summaries.iter().find(|hook| hook.name == name).expect(name);
-            (hook.listeners, hook.pattern)
+            (hook.listeners, hook.uncounted, hook.pattern)
         };
-        assert_eq!(row("{$hook}"), (0, true), "no fixed start");
-        assert_eq!(row("wp_{…}"), (0, true), "three letters are too few");
-        assert_eq!(row("acf/{$x}/render"), (1, true));
-        assert_eq!(row("acf/{…}/render"), (2, true), "its own and one covered");
+        assert_eq!(row("{$hook}"), (0, true, true), "no fixed start");
+        assert_eq!(row("wp_{…}"), (0, true, true), "three letters are too few");
+        assert_eq!(row("acf/{$x}/render"), (1, false, true));
+        assert_eq!(
+            row("acf/{…}/render"),
+            (2, false, true),
+            "its own and one covered"
+        );
         assert_eq!(index.find_listeners("{$hook}").len(), 0);
         assert_eq!(index.find_listeners("acf/{$x}/render").len(), 1);
     }
@@ -2408,6 +2433,8 @@ add_action('wp_footer', function() { echo 'footer'; });
             "# wp-content/*",
             "/* one */",
             "/**\n * two\n */",
+            "$a = '<ul>\n</ul>' . count( glob( $dir . '/*' ) );",
+            "$t = <<<T\nDisallow: /wp-admin/*\nT;",
         ] {
             assert_eq!(
                 real(&format!("{before}\nclass Real\n{{"), ""),

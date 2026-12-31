@@ -5,7 +5,7 @@
 //! the other tools: nothing of an untrusted folder is read until the user trusts it.
 
 use std::{
-    collections::{BTreeMap, HashMap, btree_map},
+    collections::{BTreeMap, HashMap, HashSet, btree_map},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock, RwLockWriteGuard},
 };
@@ -19,14 +19,14 @@ use project::{
 };
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 use util::rel_path::RelPath;
-use workspace::Workspace;
+use workspace::{Workspace, dock::DockPosition};
 use worktree::{Snapshot, Worktree};
 use zenith_php_tools::{ProjectKind, detect_project, read_regular, worktree_trusted};
 
 use crate::{
     IndexProgress, MAX_INDEXED_FILE_BYTES, ToggleWpHooksPanel, WordPressIndex, WpHooksPanel,
     core_version_in, scan_php_source,
-    wp_hooks_panel::{ReindexRequested, read_index},
+    wp_hooks_panel::{FolderKind, ReindexRequested, read_index},
 };
 
 /// Most PHP files indexed per worktree; the rest are left out.
@@ -36,7 +36,7 @@ const MAX_INDEXED_FILES: usize = 20_000;
 
 /// Files the worker reads per round. The panel fills round by round, and a removed folder or a
 /// closed workspace stops the work between rounds.
-const FILES_PER_BATCH: usize = 500;
+pub(crate) const FILES_PER_BATCH: usize = 500;
 
 /// Longest the panel waits for a new hook list while the worker is busy. Rebuilding its rows is
 /// work on the main thread, so it is done a few times, not once per round.
@@ -56,17 +56,25 @@ struct Round {
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct WordPressSettings {
     pub enabled: bool,
+    /// Where the tool window docks.
+    pub dock: DockPosition,
 }
 
 impl Settings for WordPressSettings {
     fn from_settings(content: &SettingsContent) -> Self {
+        let wordpress = content
+            .zenith
+            .as_ref()
+            .and_then(|zenith| zenith.wordpress.as_ref());
         Self {
-            enabled: content
-                .zenith
-                .as_ref()
-                .and_then(|zenith| zenith.wordpress.as_ref())
+            enabled: wordpress
                 .and_then(|wordpress| wordpress.enabled)
                 .unwrap_or(true),
+            dock: match wordpress.and_then(|wordpress| wordpress.dock) {
+                Some(settings::DockPosition::Left) => DockPosition::Left,
+                Some(settings::DockPosition::Bottom) => DockPosition::Bottom,
+                Some(settings::DockPosition::Right) | None => DockPosition::Right,
+            },
         }
     }
 }
@@ -99,12 +107,17 @@ struct Wiring {
     panel: Option<Entity<WpHooksPanel>>,
     /// One detection-and-scan task per worktree that was trusted when seen.
     scans: HashMap<WorktreeId, Task<()>>,
+    /// Worktrees whose first scan is still running; while there is one, the panel says nothing
+    /// about what the folders hold.
+    scanning: HashSet<WorktreeId>,
     /// Worktrees found to be WordPress, with their root.
     wordpress: HashMap<WorktreeId, Arc<Path>>,
     /// Files waiting for the worker: `true` = (re)index, `false` = forget. Sorted, so that the
     /// files of a folder are read together.
     pending: BTreeMap<PathBuf, bool>,
     progress: IndexProgress,
+    /// Most files indexed per folder: [`MAX_INDEXED_FILES`], less only in tests.
+    max_files: usize,
     /// The progress after each round that read files.
     #[cfg(test)]
     progress_log: Vec<IndexProgress>,
@@ -143,9 +156,11 @@ impl Wiring {
             index: Arc::default(),
             panel: None,
             scans: HashMap::new(),
+            scanning: HashSet::new(),
             wordpress: HashMap::new(),
             pending: BTreeMap::new(),
             progress: IndexProgress::default(),
+            max_files: MAX_INDEXED_FILES,
             #[cfg(test)]
             progress_log: Vec::new(),
             worker: None,
@@ -191,30 +206,78 @@ impl Wiring {
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let detect_root = root.clone();
-            let kind = cx
-                .background_spawn(async move { detect_project(&detect_root) })
+            let folder = cx
+                .background_spawn(async move {
+                    (detect_project(&detect_root) == ProjectKind::WordPress)
+                        .then(|| folder_kind(&detect_root))
+                })
                 .await;
-            if kind != ProjectKind::WordPress {
+            let Some(folder) = folder else {
                 return;
-            }
+            };
             // The snapshot is taken in the same step that starts following the worktree's
             // changes, so no update falls in between.
-            let Ok(snapshot) = this.update(cx, |this, cx| {
+            let Ok((id, snapshot, max_files)) = this.update(cx, |this, cx| {
                 let (id, snapshot) =
                     worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.snapshot()));
                 write_index(&this.index).add_root(&root);
+                this.scanning.insert(id);
                 this.wordpress.insert(id, root);
                 this.ensure_panel(cx);
-                snapshot
+                this.hand_scanning(cx);
+                (id, snapshot, this.max_files)
             }) else {
                 return;
             };
-            let files = cx
-                .background_spawn(async move { php_files(&snapshot) })
+            let (files, left_out) = cx
+                .background_spawn(async move {
+                    let paths = snapshot.files(false, 0).map(|entry| entry.path.as_ref());
+                    let left_out: Vec<PathBuf> = past_cap(paths, max_files)
+                        .into_iter()
+                        .map(|path| snapshot.absolutize(path))
+                        .collect();
+                    (php_files(&snapshot, max_files), left_out)
+                })
                 .await;
             // Changes that arrived while listing are newer than the listing.
-            this.update(cx, |this, cx| this.queue(files, false, cx))
-                .ok();
+            if this
+                .update(cx, |this, cx| {
+                    {
+                        let mut index = write_index(&this.index);
+                        // Indexed already (a re-index lists in another order) is not left out.
+                        let left_out: Vec<PathBuf> = left_out
+                            .into_iter()
+                            .filter(|path| !index.contains_file(path))
+                            .collect();
+                        index.capped.extend(left_out);
+                    }
+                    this.queue(files, false, cx);
+                    // The progress goes along, so the panel does not call a folder that is still
+                    // being read an empty one.
+                    this.hand_progress(cx);
+                })
+                .is_err()
+            {
+                return;
+            }
+            // A folder still being scanned has more to come, as changes. It is not named until
+            // then, so the panel does not call it empty.
+            let scan = worktree.read_with(cx, |worktree, _| {
+                worktree.as_local().map(|local| local.scan_complete())
+            });
+            if let Some(scan) = scan {
+                scan.await;
+            }
+            this.update(cx, |this, cx| {
+                // The last changes of the scan are queued by now.
+                this.hand_progress(cx);
+                this.scanning.remove(&id);
+                this.hand_scanning(cx);
+                if let Some(panel) = &this.panel {
+                    panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
+                }
+            })
+            .ok();
         })
     }
 
@@ -242,8 +305,14 @@ impl Wiring {
 
     /// Reads every WordPress folder again: the scans are forgotten, so `refresh` starts them anew.
     fn reindex(&mut self, cx: &mut Context<Self>) {
+        // Dropping a scan cancels it, so a replaced one cannot end the entry of its successor.
         self.scans.clear();
+        self.scanning.clear();
         self.refresh(cx);
+        // With nothing started anew, nothing else would tell the panel.
+        if self.scans.is_empty() {
+            self.hand_scanning(cx);
+        }
     }
 
     fn on_project_event(
@@ -256,6 +325,8 @@ impl Wiring {
             project::Event::WorktreeAdded(_) => self.refresh(cx),
             project::Event::WorktreeRemoved(id) => {
                 self.scans.remove(id);
+                self.scanning.remove(id);
+                self.hand_scanning(cx);
                 if let Some(root) = self.wordpress.remove(id) {
                     let waiting = self.pending.len();
                     self.pending.retain(|path, _| !path.starts_with(&root));
@@ -337,12 +408,20 @@ impl Wiring {
             return;
         }
         let index = self.index.clone();
+        let max_files = self.max_files;
         self.worker = Some(cx.spawn(async move |this, cx| {
             let mut published = cx.background_executor().now();
             // Rounds applied to the index that the panel has not been told about.
             let mut unpublished = false;
             loop {
-                let Ok(job) = this.update(cx, |this, _| this.next_batch(unpublished)) else {
+                let Ok(job) = this.update(cx, |this, cx| {
+                    let job = this.next_batch(unpublished);
+                    // Before the first round, so that a long job says so at once.
+                    if this.progress.done == 0 {
+                        this.hand_progress(cx);
+                    }
+                    job
+                }) else {
                     return;
                 };
                 let Some(Round {
@@ -366,7 +445,7 @@ impl Wiring {
                         for root in &stale {
                             write_index(&index).remove_dir(root);
                         }
-                        apply_changes(&index, batch, &roots, MAX_INDEXED_FILES);
+                        apply_changes(&index, batch, &roots, max_files);
                         publish.then(|| read_index(&index).hook_summaries())
                     })
                     .await;
@@ -388,6 +467,7 @@ impl Wiring {
                     published = cx.background_executor().now();
                     if this
                         .update(cx, |this, cx| {
+                            this.hand_progress(cx);
                             if let Some(panel) = &this.panel {
                                 panel.update(cx, |panel, cx| panel.set_hooks(hooks, cx));
                             }
@@ -439,6 +519,20 @@ impl Wiring {
         })
     }
 
+    fn hand_progress(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.panel {
+            let progress = self.progress.clone();
+            panel.update(cx, |panel, cx| panel.set_progress(progress, cx));
+        }
+    }
+
+    fn hand_scanning(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.panel {
+            let scanning = !self.scanning.is_empty();
+            panel.update(cx, |panel, cx| panel.set_scanning(scanning, cx));
+        }
+    }
+
     fn notify_panel(&self, cx: &mut Context<Self>) {
         if let Some(panel) = &self.panel {
             panel.update(cx, |panel, cx| panel.index_changed(cx));
@@ -473,16 +567,50 @@ fn is_indexable(path: &RelPath) -> bool {
             .any(|part| part == "vendor" || part == "node_modules")
 }
 
+/// The indexable paths that [`indexable_paths`] leaves out: all of them, so that the cap stays
+/// said for as long as one is left.
+fn past_cap<'a>(paths: impl Iterator<Item = &'a RelPath>, cap: usize) -> Vec<&'a RelPath> {
+    paths.filter(|path| is_indexable(path)).skip(cap).collect()
+}
+
+/// Which header makes `root` a WordPress folder. A site root, or a folder that holds several
+/// projects, is a site.
+fn folder_kind(root: &Path) -> FolderKind {
+    let says = |path: &Path, header: &str| {
+        // WordPress reads headers from the first 8 KB.
+        read_regular(path, 8192)
+            .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(header))
+    };
+    if root.join("wp-config.php").exists() || root.join("wp-content").is_dir() {
+        FolderKind::Site
+    } else if says(&root.join("style.css"), "Theme Name:") {
+        FolderKind::Theme
+    } else if std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "php"))
+        // ponytail: a plugin keeps a few files at its top; raise it if a header is missed.
+        .take(200)
+        .any(|path| says(&path, "Plugin Name:"))
+    {
+        FolderKind::Plugin
+    } else {
+        FolderKind::Site
+    }
+}
+
 /// The first `cap` indexable paths.
 fn indexable_paths<'a>(paths: impl Iterator<Item = &'a RelPath>, cap: usize) -> Vec<&'a RelPath> {
     paths.filter(|path| is_indexable(path)).take(cap).collect()
 }
 
 /// Absolute paths of a worktree's PHP files, ignored entries left out.
-fn php_files(snapshot: &Snapshot) -> Vec<(PathBuf, bool)> {
+fn php_files(snapshot: &Snapshot, max_files: usize) -> Vec<(PathBuf, bool)> {
     indexable_paths(
         snapshot.files(false, 0).map(|entry| entry.path.as_ref()),
-        MAX_INDEXED_FILES,
+        max_files,
     )
     .into_iter()
     .map(|path| (snapshot.absolutize(path), true))
@@ -516,6 +644,9 @@ fn apply_changes(
         let known = read_index(index).contains_file(&path);
         // At the cap a new file is read only if it is marked unread, to see whether it still is.
         let left_out = live && !known && room[slot] == 0;
+        if left_out {
+            write_index(index).capped.insert(path.clone());
+        }
         if left_out && !read_index(index).unread.contains(&path) {
             continue;
         }
@@ -531,6 +662,8 @@ fn apply_changes(
             }
             continue;
         }
+        // A broken link, a pipe or a device: there is nothing for an editor to open.
+        let opens = !unread || path.is_file();
         let scanned = read
             .flatten()
             .filter(|bytes| bytes.len() <= MAX_INDEXED_FILE_BYTES)
@@ -553,6 +686,9 @@ fn apply_changes(
             None => {
                 index.remove_file(&path);
                 if unread {
+                    if !opens {
+                        index.unopenable.insert(path.clone());
+                    }
                     index.mark_unread(path);
                 }
                 false
@@ -588,6 +724,7 @@ mod tests {
         content.zenith = Some(settings::settings_content::ZenithSettingsContent {
             wordpress: Some(settings::settings_content::ZenithWordPressSettingsContent {
                 enabled: Some(false),
+                dock: None,
             }),
             ..Default::default()
         });
@@ -1309,5 +1446,380 @@ mod tests {
         std::fs::write(&large, "<?php\n").unwrap();
         assert_eq!(apply(&large), 0, "readable, only left out by the cap");
         assert_eq!(read_index(&index).file_count(), 1);
+    }
+
+    #[test]
+    fn test_the_folder_is_named_by_its_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, content: &str| {
+            std::fs::write(dir.path().join(name), content).unwrap();
+        };
+        assert_eq!(folder_kind(dir.path()), FolderKind::Site);
+        write("main.php", "<?php\n/*\n * Plugin Name: Acme\n */\n");
+        assert_eq!(folder_kind(dir.path()), FolderKind::Plugin);
+        write("style.css", "/*\nTheme Name: Acme\n*/\n");
+        assert_eq!(folder_kind(dir.path()), FolderKind::Theme);
+        write("wp-config.php", "<?php\n");
+        assert_eq!(folder_kind(dir.path()), FolderKind::Site);
+    }
+
+    #[test]
+    fn test_the_paths_past_the_cap_are_told() {
+        let paths = [
+            rel("vendor/x.php"),
+            rel("a.php"),
+            rel("b.php"),
+            rel("c.php"),
+        ];
+        let paths = || paths.iter().map(|path| path.as_ref());
+        let past = |cap| {
+            past_cap(paths(), cap)
+                .into_iter()
+                .map(|path| path.as_unix_str().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(past(1), ["b.php", "c.php"]);
+        assert_eq!(past(3), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_a_file_left_out_by_the_cap_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.php"), dir.path().join("b.php"));
+        std::fs::write(&a, "<?php\ndo_action('a_hook');\n").unwrap();
+        std::fs::write(&b, "<?php\ndo_action('b_hook');\n").unwrap();
+        let index = RwLock::new(WordPressIndex::new());
+        let roots: [Arc<Path>; 1] = [Arc::from(dir.path())];
+        apply_changes(&index, HashMap::from([(a.clone(), true)]), &roots, 1);
+        assert_eq!(read_index(&index).capped.len(), 0);
+        apply_changes(&index, HashMap::from([(b.clone(), true)]), &roots, 1);
+        assert_eq!(read_index(&index).capped.len(), 1);
+        // Once there is room for it, it is no longer left out.
+        apply_changes(&index, HashMap::from([(a, false)]), &roots, 1);
+        apply_changes(&index, HashMap::from([(b, true)]), &roots, 1);
+        assert_eq!(read_index(&index).capped.len(), 0);
+    }
+
+    #[gpui::test]
+    async fn test_a_long_job_reaches_the_panel_as_it_runs(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let mut tree = serde_json::Map::new();
+        std::fs::create_dir_all(env.dir.path().join("gen")).unwrap();
+        for n in 0..1_200 {
+            let source = format!("<?php\ndo_action('gen_{n}_hook');\n");
+            std::fs::write(env.dir.path().join(format!("gen/f{n}.php")), &source).unwrap();
+            tree.insert(format!("f{n}.php"), json!(source));
+        }
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                env.dir.path().join("gen").to_str().unwrap(),
+                serde_json::Value::Object(tree),
+            )
+            .await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!((panel.progress.done, panel.progress.queued), (1_202, 1_202));
+            assert!(!panel.loading());
+            // The folder has a `wp-config.php`.
+            assert_eq!(panel.folder, Some(FolderKind::Site));
+        });
+
+        panel.update(cx, |_, cx| cx.emit(ReindexRequested));
+        let mut seen = false;
+        for _ in 0..100_000 {
+            seen = panel.read_with(cx, |panel, _| {
+                panel.loading() && panel.progress.folder.as_deref() == Some("gen")
+            });
+            if seen || !cx.executor().tick() {
+                break;
+            }
+        }
+        assert!(seen, "the running job was never shown");
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.loading()));
+    }
+
+    #[gpui::test]
+    async fn test_the_card_opens_the_file_that_was_not_read(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let path = env.dir.path().join("big.php");
+        std::fs::write(&path, " ".repeat(MAX_INDEXED_FILE_BYTES + 1)).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_file(path.to_str().unwrap(), b"<?php\n".to_vec())
+            .await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleWpHooksPanel);
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+
+        let button = cx.debug_bounds("zenith-wp-open").expect("Open file");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item_as::<editor::Editor>(cx).is_some());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_the_folder_is_not_named_while_it_is_still_being_scanned(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        // Enough folders that the scan outlasts the first listing.
+        let tree: serde_json::Map<String, serde_json::Value> = (0..300)
+            .map(|n| (format!("d{n}"), json!({ "x.txt": "" })))
+            .collect();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                env.dir.path().join("deep").to_str().unwrap(),
+                serde_json::Value::Object(tree),
+            )
+            .await;
+        // No folder yet, so that its scan starts with the workspace watching.
+        let project =
+            Project::test(env.app_state.fs.clone(), std::iter::empty::<&Path>(), cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let _added = project.update(cx, |project, cx| {
+            project.find_or_create_worktree(env.dir.path(), true, cx)
+        });
+        let mut seen_scanning = false;
+        for _ in 0..1_000_000 {
+            let scanning = project.read_with(cx, |project, cx| {
+                project.worktrees(cx).next().is_some_and(|worktree| {
+                    let worktree = worktree.read(cx);
+                    worktree.completed_scan_id() < worktree.scan_id()
+                })
+            });
+            if scanning && let Some(panel) = panel_of(&workspace, cx) {
+                seen_scanning = true;
+                panel.read_with(cx, |panel, _| assert_eq!(panel.folder, None));
+            }
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        assert!(seen_scanning, "the panel never saw the scan running");
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.folder, Some(FolderKind::Site));
+        });
+    }
+
+    /// The names of the files the index says were left out by the cap.
+    fn left_out(index: &RwLock<WordPressIndex>) -> Vec<String> {
+        read_index(index)
+            .capped
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn test_every_file_left_out_keeps_the_cap_said(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let extra = env.dir.path().join("zz.php");
+        std::fs::write(&extra, "<?php\n").unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_file(extra.to_str().unwrap(), b"<?php\n".to_vec())
+            .await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let worktree = project.read_with(cx, |project, cx| {
+            project.worktrees(cx).next().expect("a worktree")
+        });
+        let scan = |cx: &mut gpui::VisualTestContext| {
+            wiring.update(cx, |wiring, cx| {
+                wiring.max_files = 1;
+                let (id, root) = {
+                    let worktree = worktree.read(cx);
+                    (worktree.id(), worktree.abs_path())
+                };
+                let task = wiring.scan(worktree.clone(), root, cx);
+                wiring.scans.insert(id, task);
+            });
+            cx.run_until_parked();
+        };
+        scan(cx);
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        assert_eq!(left_out(&index), ["wp-config.php", "zz.php"]);
+
+        // A new file that sorts first is left out too, and a second listing, which now has the
+        // indexed file past the cap, does not count that one.
+        let early = env.dir.path().join("a.php");
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_file(early.to_str().unwrap(), b"<?php\n".to_vec())
+            .await;
+        cx.run_until_parked();
+        scan(cx);
+        assert_eq!(left_out(&index), ["a.php", "wp-config.php", "zz.php"]);
+
+        for (name, rest) in [
+            ("wp-config.php", vec!["a.php", "zz.php"]),
+            ("zz.php", vec!["a.php"]),
+            ("a.php", vec![]),
+        ] {
+            env.app_state
+                .fs
+                .remove_file(&env.dir.path().join(name), Default::default())
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(left_out(&index), rest, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_only_what_an_editor_can_open_is_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let large = dir.path().join("a.php");
+        let broken = dir.path().join("b.php");
+        std::fs::write(&large, " ".repeat(MAX_INDEXED_FILE_BYTES + 1)).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &broken).unwrap();
+        let index = RwLock::new(WordPressIndex::new());
+        apply(
+            &index,
+            HashMap::from([(large.clone(), true), (broken.clone(), true)]),
+        );
+        {
+            let index = read_index(&index);
+            assert_eq!(index.unread_count(), 2);
+            assert!(!index.unopenable.contains(&large));
+            assert!(index.unopenable.contains(&broken));
+        }
+        // The link leads somewhere now.
+        std::fs::write(dir.path().join("nowhere"), "<?php\n").unwrap();
+        apply(&index, HashMap::from([(broken, true)]));
+        assert!(read_index(&index).unopenable.is_empty());
+    }
+
+    /// Adds a theme folder without PHP, whose scan takes long, and runs until the wiring has
+    /// taken it up. The folder on the disk goes with the returned guard.
+    async fn start_theme_scan(
+        env: &Env,
+        project: &Entity<Project>,
+        wiring: &Entity<Wiring>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (WorktreeId, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let style = "/*\nTheme Name: Slow\n*/";
+        std::fs::write(dir.path().join("style.css"), style).unwrap();
+        let mut tree: serde_json::Map<String, serde_json::Value> = (0..300)
+            .map(|n| (format!("d{n}"), json!({ "x.txt": "" })))
+            .collect();
+        tree.insert("style.css".to_string(), json!(style));
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(dir.path(), serde_json::Value::Object(tree))
+            .await;
+        let (worktree, _) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(dir.path(), true, cx)
+            })
+            .await
+            .unwrap();
+        let id = wiring.update(cx, |wiring, cx| {
+            let (id, root) = {
+                let worktree = worktree.read(cx);
+                (worktree.id(), worktree.abs_path())
+            };
+            let task = wiring.scan(worktree.clone(), root, cx);
+            wiring.scans.insert(id, task);
+            id
+        });
+        for _ in 0..100_000 {
+            if wiring.read_with(cx, |wiring, _| wiring.wordpress.contains_key(&id))
+                || !cx.executor().tick()
+            {
+                break;
+            }
+        }
+        assert!(wiring.read_with(cx, |wiring, _| wiring.wordpress.contains_key(&id)));
+        assert!(still_scanning(project, id, cx), "the scan is over already");
+        (id, dir)
+    }
+
+    fn still_scanning(
+        project: &Entity<Project>,
+        id: WorktreeId,
+        cx: &mut gpui::VisualTestContext,
+    ) -> bool {
+        project.read_with(cx, |project, cx| {
+            project.worktree_for_id(id, cx).is_some_and(|worktree| {
+                let worktree = worktree.read(cx);
+                worktree.completed_scan_id() < worktree.scan_id()
+            })
+        })
+    }
+
+    #[gpui::test]
+    async fn test_nothing_is_said_of_a_folder_while_another_is_being_scanned(
+        cx: &mut TestAppContext,
+    ) {
+        const SAYS: Option<&str> = Some("This folder has a theme header but the index is empty.");
+        // Off, so that only the scans started here run.
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let project =
+            Project::test(env.app_state.fs.clone(), std::iter::empty::<&Path>(), cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let says = |cx: &mut gpui::VisualTestContext| {
+            let panel = panel_of(&workspace, cx).expect("panel added");
+            panel.read_with(cx, |panel, _| panel.empty_description())
+        };
+
+        // One empty theme folder says so once it is scanned.
+        let (_, _first) = start_theme_scan(&env, &project, &wiring, cx).await;
+        cx.run_until_parked();
+        assert_eq!(says(cx), SAYS);
+
+        // Not while another is in its first scan.
+        let (second, _second) = start_theme_scan(&env, &project, &wiring, cx).await;
+        while still_scanning(&project, second, cx) {
+            assert_eq!(says(cx), None);
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        assert_eq!(says(cx), SAYS);
+
+        // A folder removed in its first scan leaves nothing behind.
+        let (removed, _removed) = start_theme_scan(&env, &project, &wiring, cx).await;
+        assert_eq!(says(cx), None);
+        project.update(cx, |project, cx| project.remove_worktree(removed, cx));
+        cx.run_until_parked();
+        assert_eq!(says(cx), SAYS);
+
+        // Nor does a re-index that drops a running scan and, being off, starts none.
+        let (_, _dropped) = start_theme_scan(&env, &project, &wiring, cx).await;
+        assert_eq!(says(cx), None);
+        wiring.update(cx, |wiring, cx| wiring.reindex(cx));
+        cx.run_until_parked();
+        assert_eq!(says(cx), SAYS);
     }
 }

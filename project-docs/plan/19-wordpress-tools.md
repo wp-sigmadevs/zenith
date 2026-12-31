@@ -1,6 +1,6 @@
 # 19 — WordPress Tools (F1)
 
-> **Status (2026-11-21):** code in `crates/zenith_wordpress`, merged into fork `zenith` @ `7ef1dc7da2` (from `feat/external-libraries` @ `3ec7baecab`); built + reviewed (code + security, 2 rounds, fixes landed), UNWIRED: workspace member only, no init/umbrella feature, so its actions/panels are unreachable in the app. Wiring = its own reviewed task. Milestone ✅ below means code and tests only.
+> **Status (2026-12-31):** 🟨 wired (`crates/zenith/src/zenith.rs:68`, `zenith_wordpress::init`). Framework panels part two (rounds 1 and 2 of [the plan](ui/feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open.
 
 ## Goal
 
@@ -35,8 +35,10 @@ WordPress plugin/theme tooling that goes beyond PhpStorm's WP support.
 ## Settings
 
 ```json
-"zenith": { "wordpress": { "core_path": null, "index_plugins": false, "index_vendor": false } }
+"zenith": { "wordpress": { "enabled": true, "dock": "right" } }
 ```
+
+`dock` is `"left"`, `"bottom"` or `"right"`. Planned, not built: `core_path`, `index_plugins`, `index_vendor`.
 
 ## Progress (crate `zenith_wordpress`)
 
@@ -45,6 +47,14 @@ WordPress plugin/theme tooling that goes beyond PhpStorm's WP support.
 | M1 Hook Indexer & Core Specs | ✅ Streaming PHP parser, `do_action`/`apply_filters` definitions with docblocks & `@since`/`@param`, `add_action`/`add_filter` listeners with string, array (`$this`, `::class`), and closure callbacks, priority, accepted args; built-in WordPress core hooks registry; prefix completion & hover docs; incremental file removal/indexing; clippy clean; sabotage tested. | `d2529b4dfc` |
 | M2 Hooks Panel UI | ✅ Dock panel (`WpHooksPanel`) implementing `Panel`, `Focusable`, `EventEmitter`; All / Actions / Filters tabs; search filter; expandable hook rows with chevrons and listener counts; callback descriptions, priority badges, and definition lines; click-to-jump to file and line via `workspace.open_abs_path`; action `ToggleWpHooksPanel`; tested with `gpui::test`. | `f7cf0730e6` |
 | M3 Template Hierarchy | ⬜ | — |
+
+## Implemented in
+
+`crates/zenith_wordpress` (Hooks tool window); `crates/zenith_php_tools/src/wordpress_stubs.rs` (sends `stubs.path` to PHPantom for WordPress projects that do not bring WordPress or its stubs).
+
+- Built: chips All / Actions / Filters with counts, pattern hooks, `Class::method` listeners, calls over several lines, indexing progress for more than 500 files, empty, no-match and "Could not read N files" states, `core <version>` in the footer, options menu, hook icon.
+- Deviations: no language server (`wp-hooks-ls` is not built); the panel has its own indexer.
+- Known gaps: REST, Blocks and Enqueue tabs; core path setting; gutter marks and hook hover; template hierarchy. PHPantom stubs do not cover WooCommerce or other plugins.
 
 ## Milestones
 

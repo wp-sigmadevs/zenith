@@ -15,6 +15,7 @@ Evidence (read from docs.rs 0.11.1 and `strings` on the installed binary, by two
 ## What `main` has
 Checked on 2026-11-22 via the GitHub API: `main` HEAD `b759b41da61efc31c66e823245cc0118ef5f87bb` (2026-11-20), MIT licence. Its `config-schema.json` has:
 - `stubs.paths`: array of strings; stub files or directories (relative to the workspace root unless absolute) whose declarations win over any other declaration of the same name.
+  - *Correction 2026-12-31:* what Zenith sends is `stubs.path`, one folder, by `workspace/didChangeConfiguration`; the pinned build reads it (`docs/guides/fork-findings.md`). The schema entry above was not re-checked.
 - `indexing.include`: array of strings; files or directories indexed even though the workspace scan skips them, relative to the workspace root unless absolute; missing entries are ignored. Whether paths outside the workspace are treated as library code is UNVERIFIED (description truncated in my read); M0 checks it.
 
 No release contains either key (latest release 0.11.1, 2026-10-07; none since).
@@ -38,6 +39,7 @@ No release contains either key (latest release 0.11.1, 2026-10-07; none since).
 - New idempotent, background-thread function, run at startup and on worktree refresh, writing only when content changes. It maintains `~/.config/phpantom_lsp/.phpantom.toml` (`$XDG_CONFIG_HOME` honoured; macOS uses XDG, not Application Support): adds, never overwrites or reorders user content, leaves the file untouched and logs when it cannot parse it.
   - `[indexing] include`: every root in `zenith.external_libraries.paths`.
   - `[stubs] paths`: `<project>/vendor/php-stubs/wordpress-stubs` for WordPress projects when it exists. Not gated on the PHP-tools consent popup (the popup is skipped when a project already has tools, which is why plan 41 M2 never ran).
+    - *2026-12-31:* not built; the writer writes no `[stubs]`. Replaced by the message in `zenith_php_tools/src/wordpress_stubs.rs`: WordPress projects that do not bring WordPress or its stubs get the folder of Zenith's installed WordPress tools as `stubs.path`.
 - When `~/.local/share/zenith/tools/phpantom/current/phpantom_lsp` exists and the user has not set `lsp.phpantom.binary.path`, the app sets it through `update_settings_file`. A user-set path is never overridden.
 
 **M2 docs (docs-editor).** Plan 41: mark M2 "no mechanism on 0.11.1; superseded by plan 42". Plan 41 risks: replace "unpinned download" with the pinned build. Add the build commands and the SHA to `docs/guides/fork-findings.md`. Plan README row.
