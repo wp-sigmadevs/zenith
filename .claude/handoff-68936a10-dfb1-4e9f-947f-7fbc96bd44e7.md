@@ -4,7 +4,7 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Everything of 2026-12-31 and the night after it is committed and pushed. Install the newest production build of this branch on the owner's yes, look at the list under "To see in the next build", then go on with the task list.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Pushed up to `b3a4fc6319`; the commits after it are local and wait for the owner's word. Look at the list under "To see in the installed build", then go on with the task list.
 
 ### Start With
 
@@ -17,12 +17,14 @@ The only brief. The one before it, with the measurements and history of the offi
 - Item 7 and the ux-reviewer's findings are built (Sonnet) and reviewed (Opus, three rounds, the last without MUST or SHOULD). Local gates, rc=0: Laravel 152, Next.js 131, zenith_ui 144, WordPress 146 tests; clippy; `cargo check -p zenith`; fmt.
 - Correction: "Every new test fails without its fix" (below) was wrong. `a_list_arriving_takes_the_focus_from_the_empty_card` cannot fail, because the workspace rescues the focus; `the_frame_that_drops_the_empty_card_has_the_focus_on_the_list` guards it now.
 
-### In flight at shutdown, 2027-01-01 night
+### Done at home, 2027-01-01
 
-- Production build 53034796812 on GitHub (`b3a4fc6319`, Apple Silicon, `release`): goes on without the Mac. Download it, check hash and signature, install on the owner's yes (not running, old app to `target/app-backup-<date>/`).
-- PAGE badge fix, stopped half way, tree back at HEAD. Patches on the home Mac in `target/zc-logs/page/`: `page-badge-2.patch` (first fix plus the approved test change, 142 tests green, held back by the review) and `page-badge-3-unfinished.patch` (second attempt, untested). To do: badges' `flex_shrink` 1e9 (a sliver taken from the name gives `/shop` an ellipsis); name, group and badges side by side in the box with the 35 % floor, the group only on left-over room; new tests, no other existing test changed; then an Opus review.
+- Production build 53034796812 (`b3a4fc6319`) is in `/Applications` as `0.0.0-dev.gb3a4fc6`, hash and signature checked; the app before it is in `target/app-backup-2027-01-01/`. Not looked at yet.
+- PAGE badge fix: committed locally, not pushed, in no build. Name, group label and badges share the box with the 35 % floor; the badges' `flex_shrink` is 1e9, because 1000 cuts `/shop` with an ellipsis. Opus: one round, no MUST; its one SHOULD (a test for the right edge) is added and fails without the fix. Gates rc=0: Next.js 148 tests, clippy, fmt; `cargo check -p zenith` ran before that last test was added.
 
-### To see in the next build
+### To see in the installed build
+
+The badge fix needs the next build: a Next.js panel from about 220 to 480 px wide, `/about` and `/blog` keep PAGE, no ellipsis on short names.
 
 Seen in build `f83fefd` on 2027-01-01, dark only, all right: Next.js narrow and wide, unread file with the warning footer, empty card; WordPress narrow and wide, `wp-big` says "Limit reached"; Laravel at about 268 px with `/about` from `Route::view`.
 
@@ -39,7 +41,7 @@ Not seen yet: tab names in the bottom dock, badges on selected rows, Laravel's A
 - Bottom tabs say "WordPress", "Laravel", "Next.js" (`dock.rs`: three names and one filter). With rail labels on, the WordPress icon says "WordPress" instead of "Hooks"; accepted, cut from UI font size 17.
 - WordPress: closing one of two nested folders keeps the hooks of files the other lists. Opus: two rounds, the last without MUST or SHOULD.
 - Gates rc=0: Laravel 160, Next.js 140, zenith_ui 145, WordPress 165, workspace 385 tests; clippy; `cargo check -p zenith`.
-- **Not in: the PAGE badge fix.** In a narrow Next.js panel `/about`, `/blog`, `/shop/*` hide PAGE beside free room, because the name box reserves 35 % of the row (`nextjs_panel.rs` ~1526). A first fix was held back by the Opus review: short names could get an ellipsis, and rows with a group label still hid PAGE. The owner agreed that `a_badge_is_whole_or_absent_and_the_last_ones_stay` no longer has to hide LOADING at 390 px.
+- Not in: the PAGE badge fix (see "Done at home, 2027-01-01"). The owner agreed that `a_badge_is_whole_or_absent_and_the_last_ones_stay` no longer has to hide LOADING at 390 px.
 - WP-C on Saturday: yes (owner, 2026-12-31). Opus plan and test table first.
 
 ### Left open
@@ -47,7 +49,7 @@ Not seen yet: tab names in the bottom dock, badges on selected rows, Laravel's A
 - WordPress (older): with both nested folders open, adding the inner one to the outer `.gitignore` drops its hooks until a re-index (`on_entries_changed` asks no other folder); after a parent folder left WordPress, saving a file of a closed theme below it brings its hooks back.
 - Next.js, large projects only: "not all files read" can stay while a file with cut actions is remembered (`roots_to_relist`); a re-scan shows the ok mark until the cut file is read again (`set_left_out`), and past 20,000 files in a folder the actions note can go for good; saves during a relist queue extra listings (`setup.rs` ~633, use Laravel's `unlisted` filter); a batch that ends after the last app or the folder went can leave an old warning (`next_batch`).
 - Laravel (older): routes past 5,000 per file or 100,000 in all, views past 20,000 and files that cannot be opened are not said; "No API routes" also when `api.php` was not read; `Route::resource('a.a')` keeps a parameter that Laravel drops.
-- Next.js at 268 px: `/pricing (marketing)` can hide ERROR while the group label stays; the tooltip names it.
+- Next.js, older, found by reading only: in a very deep route (six levels at 240 px) SERVER or CLIENT loses about 8 px at the right, because a long name keeps 35 % of the row. Both cannot hold there: the owner decides.
 - Screen readers get the short footer texts, not the explanations. Tooltips can cut an escape in the middle (looks only).
 - `cargo fmt --check -p workspace` fails at `workspace.rs:10306` (older).
 
