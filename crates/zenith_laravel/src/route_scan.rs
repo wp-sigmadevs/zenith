@@ -3,9 +3,11 @@
 //! can be read while its address cannot is handed back apart, for completion only.
 
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+use zenith_php_tools::php_lex::{Kind, Lexed};
 
 use crate::{MAX_ROUTE_FIELD_BYTES, MAX_ROUTE_LINE_BYTES, MAX_ROUTES_PER_FILE, RouteDefinition};
 
@@ -157,7 +159,7 @@ pub(crate) fn scan_file(file_path: &Path, content: &str, api_prefix: Option<&str
     });
     let mut scanner = Scanner::new(file_path, content);
     if let Some(cut) = scanner.unpaired {
-        scanner.tokens.truncate(cut);
+        scanner.lexed.tokens.truncate(cut);
     }
     scanner.walk(Group {
         prefix: api_prefix.unwrap_or_default().to_string(),
@@ -168,7 +170,7 @@ pub(crate) fn scan_file(file_path: &Path, content: &str, api_prefix: Option<&str
         routes: scanner.routes,
         unplaced_names: scanner.unplaced_names,
         unplaced: scanner.unplaced,
-        unpaired: scanner.unpaired.is_some(),
+        unpaired: scanner.lexed.unpaired.is_some(),
         cut: scanner.cut,
     }
 }
@@ -207,198 +209,6 @@ pub(crate) fn api_prefix(bootstrap: &str) -> Option<String> {
             .filter(|value| value.len() <= MAX_ROUTE_FIELD_BYTES)
             .map(|value| value.trim_matches('/').to_string()),
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Word,
-    /// A quoted string with nothing put into it; `text` is what stands between the quotes.
-    Text,
-    /// A string that cannot be read: interpolated, heredoc, backtick or left open.
-    Opaque,
-    Open,
-    Close,
-    Punct,
-}
-
-#[derive(Clone, Copy)]
-struct Token<'a> {
-    kind: Kind,
-    text: &'a str,
-    start: usize,
-    line: usize,
-    column: usize,
-    /// On a line over [`MAX_ROUTE_LINE_BYTES`].
-    long: bool,
-}
-
-fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\\' | b'$') || byte >= 0x80
-}
-
-/// The kind of the string opening at `at` and where it ends.
-fn quoted(bytes: &[u8], at: usize, quote: u8) -> (Kind, usize) {
-    let mut kind = if quote == b'`' {
-        Kind::Opaque
-    } else {
-        Kind::Text
-    };
-    let mut next = at + 1;
-    while let Some(&byte) = bytes.get(next) {
-        if byte == b'\\' {
-            next += 2;
-            continue;
-        }
-        if byte == quote {
-            return (kind, next + 1);
-        }
-        if quote == b'"'
-            && byte == b'$'
-            && bytes.get(next + 1).is_some_and(|&after| {
-                after == b'{' || after.is_ascii_alphabetic() || after == b'_' || after >= 0x80
-            })
-        {
-            kind = Kind::Opaque;
-        }
-        next += 1;
-    }
-    (Kind::Opaque, bytes.len())
-}
-
-/// Where the heredoc or nowdoc whose `<<<` stands at `at` ends.
-fn heredoc_end(source: &str, at: usize) -> Option<usize> {
-    let after = source
-        .get(at + 3..)?
-        .trim_start_matches([' ', '\t'])
-        .trim_start_matches(['\'', '"']);
-    let length = after
-        .bytes()
-        .take_while(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        .count();
-    let label = after.get(..length).filter(|label| !label.is_empty())?;
-    let mut offset = source.len() - after.len();
-    for (number, line) in after.split_inclusive('\n').enumerate() {
-        if number > 0
-            && let Some(tail) = line.trim_start().strip_prefix(label)
-            && !tail.starts_with(|next: char| next.is_ascii_alphanumeric() || next == '_')
-        {
-            return Some(offset + line.len() - tail.len());
-        }
-        offset += line.len();
-    }
-    Some(source.len())
-}
-
-/// Where the PHP goes on after the first `<?php` or `<?=` at or after `from`.
-fn after_open_tag(source: &str, from: usize) -> Option<usize> {
-    let rest = source.get(from..)?;
-    rest.match_indices("<?").find_map(|(at, _)| {
-        let tag = rest.get(at + 2..)?;
-        if tag.starts_with('=') {
-            return Some(from + at + 3);
-        }
-        tag.get(..3)
-            .is_some_and(|word| word.eq_ignore_ascii_case("php"))
-            .then_some(from + at + 5)
-    })
-}
-
-/// The tokens of a PHP file, comments and the HTML outside its tags left out. A source with no
-/// open tag is all PHP.
-fn lex(source: &str) -> Vec<Token<'_>> {
-    let bytes = source.as_bytes();
-    let line_starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
-        .collect();
-    let is_long = |line: usize| {
-        let start = line_starts.get(line).copied().unwrap_or(0);
-        let end = line_starts
-            .get(line + 1)
-            .map_or(source.len(), |next| next - 1);
-        source
-            .get(start..end)
-            .is_some_and(|text| text.trim_end_matches('\r').len() > MAX_ROUTE_LINE_BYTES)
-    };
-    let mut tokens = Vec::new();
-    let start = after_open_tag(source, 0).unwrap_or(0);
-    let (mut at, mut line, mut long) = (start, 0, is_long(0));
-    while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
-        let Some(&byte) = rest.first() else {
-            break;
-        };
-        if byte.is_ascii_whitespace() {
-            at += 1;
-            continue;
-        }
-        if rest.starts_with(b"//") || (byte == b'#' && !rest.starts_with(b"#[")) {
-            // A line comment ends at `?>` too.
-            at += (0..rest.len())
-                .find(|&next| {
-                    rest.get(next..)
-                        .is_some_and(|tail| tail.starts_with(b"\n") || tail.starts_with(b"?>"))
-                })
-                .unwrap_or(rest.len());
-            continue;
-        }
-        if rest.starts_with(b"/*") {
-            at = source
-                .get(at + 2..)
-                .and_then(|body| body.find("*/"))
-                .map_or(bytes.len(), |end| at + end + 4);
-            continue;
-        }
-        while line_starts.get(line + 1).is_some_and(|&next| next <= at) {
-            line += 1;
-            long = is_long(line);
-        }
-        let heredoc = rest
-            .starts_with(b"<<<")
-            .then(|| heredoc_end(source, at))
-            .flatten();
-        let (kind, end) = if matches!(byte, b'\'' | b'"' | b'`') {
-            quoted(bytes, at, byte)
-        } else if let Some(end) = heredoc {
-            (Kind::Opaque, end)
-        } else if is_word(byte) {
-            let length = rest.iter().take_while(|&&byte| is_word(byte)).count();
-            (Kind::Word, at + length)
-        } else if rest.starts_with(b"?>") {
-            let resume = after_open_tag(source, at + 2).unwrap_or(bytes.len());
-            (Kind::Punct, resume)
-        } else {
-            let length = if rest.starts_with(b"?->") {
-                3
-            } else if rest.starts_with(b"->") || rest.starts_with(b"::") || rest.starts_with(b"=>")
-            {
-                2
-            } else {
-                1
-            };
-            let kind = match byte {
-                b'(' | b'[' | b'{' => Kind::Open,
-                b')' | b']' | b'}' => Kind::Close,
-                _ => Kind::Punct,
-            };
-            (kind, at + length)
-        };
-        let text = match kind {
-            Kind::Text => source.get(at + 1..end.saturating_sub(1)),
-            Kind::Opaque => None,
-            // `?>` ends a statement, as `;` does.
-            _ if rest.starts_with(b"?>") => Some(";"),
-            _ => source.get(at..end),
-        };
-        tokens.push(Token {
-            kind,
-            text: text.unwrap_or(""),
-            start: at,
-            line: line + 1,
-            column: at - line_starts.get(line).copied().unwrap_or(0) + 1,
-            long,
-        });
-        at = end;
-    }
-    tokens
 }
 
 /// What the groups around a route give it.
@@ -475,15 +285,10 @@ fn wildcard(segment: &str) -> String {
 }
 
 struct Scanner<'a> {
+    /// From `unpaired` on, which routes a group covers cannot be told.
+    lexed: Lexed<'a>,
     source: &'a str,
     file_path: &'a Path,
-    tokens: Vec<Token<'a>>,
-    /// For each opening bracket, its closing one; the token count when it is never closed.
-    matching: Vec<usize>,
-    /// Set when the brackets do not pair: the outermost one still open at the first that does
-    /// not fit (or is never closed), the first token where none is open. From there on, which
-    /// routes a group covers cannot be told.
-    unpaired: Option<usize>,
     /// Scopes waiting for the walk to reach their opening bracket. `None` cannot be read.
     pending: HashMap<usize, Option<Rc<Group>>>,
     routes: Vec<RouteEntry>,
@@ -493,43 +298,20 @@ struct Scanner<'a> {
     cut: bool,
 }
 
+impl<'a> Deref for Scanner<'a> {
+    type Target = Lexed<'a>;
+
+    fn deref(&self) -> &Lexed<'a> {
+        &self.lexed
+    }
+}
+
 impl<'a> Scanner<'a> {
     fn new(file_path: &'a Path, source: &'a str) -> Self {
-        let tokens = lex(source);
-        let mut matching = vec![tokens.len(); tokens.len()];
-        let mut open = Vec::new();
-        let mut unpaired = None;
-        for (at, token) in tokens.iter().enumerate() {
-            match token.kind {
-                Kind::Open => open.push(at),
-                Kind::Close => {
-                    let outermost = open.first().copied();
-                    let start = open.pop();
-                    let fits = start
-                        .and_then(|start| tokens.get(start))
-                        .is_some_and(|opener| {
-                            matches!(
-                                (opener.text, token.text),
-                                ("(", ")") | ("[", "]") | ("{", "}")
-                            )
-                        });
-                    if !fits {
-                        unpaired.get_or_insert(outermost.unwrap_or(0));
-                    }
-                    if let Some(slot) = start.and_then(|start| matching.get_mut(start)) {
-                        *slot = at;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let unpaired = unpaired.or(open.first().copied());
         Self {
-            unpaired,
+            lexed: Lexed::new(source, MAX_ROUTE_LINE_BYTES),
             source,
             file_path,
-            tokens,
-            matching,
             pending: HashMap::new(),
             routes: Vec::new(),
             unplaced_names: Vec::new(),
@@ -541,62 +323,6 @@ impl<'a> Scanner<'a> {
     /// How much of the per-file ceiling is used.
     fn kept(&self) -> usize {
         self.routes.len() + self.unplaced
-    }
-
-    fn is(&self, at: usize, text: &str) -> bool {
-        self.tokens.get(at).is_some_and(|token| {
-            !matches!(token.kind, Kind::Text | Kind::Opaque) && token.text == text
-        })
-    }
-
-    fn word(&self, at: usize) -> Option<&'a str> {
-        self.tokens
-            .get(at)
-            .filter(|token| token.kind == Kind::Word)
-            .map(|token| token.text)
-    }
-
-    fn long(&self, at: usize) -> bool {
-        self.tokens.get(at).is_some_and(|token| token.long)
-    }
-
-    fn close(&self, open: usize) -> usize {
-        self.matching
-            .get(open)
-            .copied()
-            .unwrap_or(self.tokens.len())
-    }
-
-    /// The token ranges between the commas of the bracket at `open`. Nested brackets are jumped.
-    fn arguments(&self, open: usize) -> Vec<Range<usize>> {
-        let end = self.close(open);
-        let mut arguments = Vec::new();
-        let (mut start, mut at) = (open + 1, open + 1);
-        while at < end {
-            if self.is(at, ",") {
-                arguments.push(start..at);
-                start = at + 1;
-            }
-            at = match self.tokens.get(at) {
-                Some(token) if token.kind == Kind::Open => self.close(at) + 1,
-                _ => at + 1,
-            };
-        }
-        if start < end {
-            arguments.push(start..end);
-        }
-        arguments
-    }
-
-    /// The string that is the whole of `range`.
-    fn literal(&self, range: &Range<usize>) -> Option<&'a str> {
-        if range.len() != 1 {
-            return None;
-        }
-        self.tokens
-            .get(range.start)
-            .filter(|token| token.kind == Kind::Text && !token.long)
-            .map(|token| token.text)
     }
 
     /// `Name::class` as `Name`.
@@ -1145,7 +871,7 @@ impl<'a> Scanner<'a> {
             self.unplaced_names.extend(name);
             return;
         };
-        let Some(token) = self.tokens.get(start) else {
+        let Some(token) = self.lexed.tokens.get(start) else {
             return;
         };
         self.routes.push(RouteEntry {

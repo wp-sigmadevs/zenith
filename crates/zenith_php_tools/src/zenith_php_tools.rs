@@ -3,6 +3,7 @@
 //! downloads or runs a tool.
 
 pub mod php_config;
+pub mod php_lex;
 mod php_modal;
 mod phpantom;
 pub mod sandboxed;
