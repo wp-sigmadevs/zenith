@@ -47,6 +47,8 @@ struct Round {
     batch: HashMap<PathBuf, bool>,
     roots: Vec<Arc<Path>>,
     stale: Vec<Stale>,
+    /// Files of `batch` to read only if the index still has them once `stale` is forgotten.
+    only_known: Vec<PathBuf>,
     /// Nothing else is waiting.
     last: bool,
     /// Waiting files this round took.
@@ -124,6 +126,8 @@ struct Wiring {
     /// Files waiting for the worker: `true` = (re)index, `false` = forget. Sorted, so that the
     /// files of a folder are read together.
     pending: BTreeMap<PathBuf, bool>,
+    /// Those of `pending` that only a folder that left told of.
+    only_known: HashSet<PathBuf>,
     progress: IndexProgress,
     /// Most files indexed per folder: [`MAX_INDEXED_FILES`], less only in tests.
     max_files: usize,
@@ -170,6 +174,7 @@ impl Wiring {
             kinds: BTreeMap::new(),
             left: HashSet::new(),
             pending: BTreeMap::new(),
+            only_known: HashSet::new(),
             progress: IndexProgress::default(),
             max_files: MAX_INDEXED_FILES,
             #[cfg(test)]
@@ -361,6 +366,7 @@ impl Wiring {
             *live |= kept.contains(path);
             !gone(path)
         });
+        self.only_known.retain(|path| !gone(path));
         self.progress.queued = self
             .progress
             .queued
@@ -494,17 +500,57 @@ impl Wiring {
             return;
         };
         let snapshot = worktree.read(cx).snapshot();
+        let left = self.left.contains(&id);
+        let mut only_known = Vec::new();
         let changed: Vec<(PathBuf, bool)> = changes
             .iter()
             .filter(|(path, ..)| is_indexable(path))
-            .map(|(path, ..)| {
+            .filter_map(|(path, ..)| {
                 let live = snapshot
                     .entry_for_path(path)
                     .is_some_and(|entry| entry.is_file() && !entry.is_ignored);
-                (snapshot.absolutize(path), live)
+                let path = snapshot.absolutize(path);
+                // A folder that left brings nothing new: its live files are only followed. What
+                // already waits stays as it is: a "forget" stands, and a read comes anyway.
+                if live && left {
+                    if !self.pending.contains_key(&path) {
+                        only_known.push(path);
+                    }
+                    return None;
+                }
+                Some((path, live))
             })
             .collect();
         self.queue(changed, true, cx);
+        self.queue(
+            only_known.iter().map(|path| (path.clone(), true)),
+            false,
+            cx,
+        );
+        self.only_known.extend(only_known);
+    }
+
+    /// Whether an open WordPress folder lists the file, by its own ignore and exclusion rules.
+    /// One that left WordPress lists nothing.
+    fn listed(&self, path: &Path, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        self.wordpress.iter().any(|(id, root)| {
+            if self.left.contains(id) {
+                return false;
+            }
+            let (Some(worktree), Ok(below)) =
+                (project.worktree_for_id(*id, cx), path.strip_prefix(root))
+            else {
+                return false;
+            };
+            let worktree = worktree.read(cx);
+            RelPath::new(below, worktree.path_style()).is_ok_and(|below| {
+                is_indexable(&below)
+                    && worktree
+                        .entry_for_path(&below)
+                        .is_some_and(|entry| entry.is_file() && !entry.is_ignored)
+            })
+        })
     }
 
     /// Hands files to the one worker. `newer` says the entries win over ones already waiting.
@@ -519,6 +565,8 @@ impl Wiring {
             self.progress = IndexProgress::default();
         }
         for (path, live) in files {
+            // Told of by a folder that has not left: a file like any other.
+            self.only_known.remove(&path);
             match self.pending.entry(path) {
                 btree_map::Entry::Vacant(entry) => {
                     entry.insert(live);
@@ -542,7 +590,7 @@ impl Wiring {
             let mut unpublished = false;
             loop {
                 let Ok(job) = this.update(cx, |this, cx| {
-                    let job = this.next_batch(unpublished);
+                    let job = this.next_batch(unpublished, cx);
                     // Before the first round, so that a long job says so at once.
                     if this.progress.done == 0 {
                         this.hand_progress(cx);
@@ -552,9 +600,10 @@ impl Wiring {
                     return;
                 };
                 let Some(Round {
-                    batch,
+                    mut batch,
                     roots,
                     stale,
+                    only_known,
                     last,
                     taken,
                 }) = job
@@ -572,6 +621,15 @@ impl Wiring {
                         for (root, kept) in &stale {
                             write_index(&index)
                                 .forget(|path| path.starts_with(root) && !kept.contains(path));
+                        }
+                        {
+                            // After the forgets: what they took is not known any more.
+                            let index = read_index(&index);
+                            for path in &only_known {
+                                if !index.contains_file(path) && !index.unread.contains(path) {
+                                    batch.remove(path);
+                                }
+                            }
                         }
                         apply_changes(&index, batch, &roots, max_files);
                         publish.then(|| read_index(&index).hook_summaries())
@@ -612,7 +670,7 @@ impl Wiring {
     /// The worker's next round: up to [`FILES_PER_BATCH`] waiting files that lie under a folder
     /// still in the project, with those folders and the roots to forget first. `None` ends the
     /// worker; while `unpublished`, an empty round comes first so the panel gets the final index.
-    fn next_batch(&mut self, unpublished: bool) -> Option<Round> {
+    fn next_batch(&mut self, unpublished: bool, cx: &App) -> Option<Round> {
         // Forgotten in the same background step, before the batch, so a re-added folder's files
         // (queued after it left) are read after it is forgotten.
         let stale = std::mem::take(&mut self.stale_roots);
@@ -624,10 +682,18 @@ impl Wiring {
             self.progress.folder = top_folder(first, &roots);
         }
         let mut batch = HashMap::new();
+        let mut only_known = Vec::new();
         for path in paths {
             let live = self.pending.remove(&path).unwrap_or(false);
+            let followed = self.only_known.remove(&path);
             if roots.iter().any(|root| path.starts_with(root)) {
-                batch.insert(path, live);
+                // Ignored or gone for the folder that told of it, or only followed: a nested one
+                // may list it still.
+                let listed = (followed || !live) && self.listed(&path, cx);
+                if followed && !listed {
+                    only_known.push(path.clone());
+                }
+                batch.insert(path, live || listed);
             }
         }
         let last = self.pending.is_empty();
@@ -643,6 +709,7 @@ impl Wiring {
             batch,
             roots,
             stale,
+            only_known,
             last,
             taken,
         })
@@ -3009,5 +3076,539 @@ mod tests {
             wiring.covered_elsewhere(&folders[1], cx)
         });
         assert_eq!(covered, HashSet::from([folders[1].join("functions.php")]));
+    }
+
+    /// Writes a file on the real disk (reads use it) and in the fake one (the worktrees do).
+    async fn save(env: &Env, path: &Path, content: &str) {
+        let parent = path.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        std::fs::write(path, content).unwrap();
+        env.app_state.fs.create_dir(parent).await.unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_file(path, content.as_bytes().to_vec())
+            .await;
+    }
+
+    async fn delete(env: &Env, path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        env.app_state
+            .fs
+            .remove_file(path, Default::default())
+            .await
+            .unwrap();
+    }
+
+    /// The site and a theme in `a` that is a repository of its own, so that the theme still lists
+    /// its files when the site's git rules come to ignore it; both open and scanned.
+    async fn site_and_theme_repository<'a>(
+        env: &Env,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<WpHooksPanel>,
+        PathBuf,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let theme = env.dir.path().join("a");
+        theme_in(env, &theme, "theme_hook").await;
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(theme.join(".git"), json!({}))
+            .await;
+        let (project, workspace, cx) = empty_workspace(env, cx).await;
+        open(&project, env.dir.path(), cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook", "theme_hook"]);
+        (project, panel, theme, cx)
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_a_folder_keeps_what_it_lists_when_the_one_around_ignores_it(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, panel, theme, cx) = site_and_theme_repository(&env, cx).await;
+        let gitignore = env.dir.path().join(".gitignore");
+        let functions = theme.join("functions.php");
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+
+        save(&env, &gitignore, "a\n").await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook", "theme_hook"]);
+        assert_eq!(read_index(&index).file_count_under(&theme), 1);
+
+        save(&env, &functions, "<?php\ndo_action('edited_hook');\n").await;
+        cx.run_until_parked();
+        assert_eq!(
+            hook_names(&panel, cx),
+            ["edited_hook", "plugin_loaded_hook"]
+        );
+
+        delete(&env, &functions).await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook"]);
+        assert_eq!(read_index(&index).unread_count(), 0);
+
+        save(&env, &functions, "<?php\ndo_action('edited_hook');\n").await;
+        cx.run_until_parked();
+        assert_eq!(
+            hook_names(&panel, cx),
+            ["edited_hook", "plugin_loaded_hook"]
+        );
+        close(&project, &theme, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook"]);
+
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        save(&env, &gitignore, "").await;
+        cx.run_until_parked();
+        assert_eq!(
+            hook_names(&panel, cx),
+            ["edited_hook", "plugin_loaded_hook"]
+        );
+        assert_eq!(read_index(&index).file_count_under(&theme), 1);
+        let copies: Vec<usize> = read_index(&index)
+            .hook_summaries()
+            .into_iter()
+            .filter(|hook| hook.name == "edited_hook")
+            .map(|hook| hook.definitions)
+            .collect();
+        assert_eq!(copies, [1]);
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_what_both_nested_folders_ignore_or_leave_out_is_not_kept(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, panel, theme, cx) = site_and_theme_repository(&env, cx).await;
+        save(&env, &env.dir.path().join(".gitignore"), "a\n").await;
+        cx.run_until_parked();
+
+        let library = theme.join("vendor/lib.php");
+        save(&env, &library, "<?php\ndo_action('theme_vendor_hook');\n").await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook", "theme_hook"]);
+
+        save(&env, &theme.join(".gitignore"), "functions.php\n").await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook"]);
+    }
+
+    /// Hands the wiring a change of `path` as reported by the folder `root`.
+    fn report(wiring: &Entity<Wiring>, root: &Path, path: &str, cx: &mut gpui::VisualTestContext) {
+        wiring.update(cx, |wiring, cx| {
+            let id = wiring
+                .wordpress
+                .iter()
+                .find(|(_, folder)| folder.as_ref() == root)
+                .map(|(id, _)| *id)
+                .expect("the folder is known");
+            let changes: UpdatedEntriesSet = Arc::from([(
+                rel(path).into_arc(),
+                project::ProjectEntryId::from_usize(1),
+                worktree::PathChange::Updated,
+            )]);
+            wiring.on_entries_changed(id, &changes, cx);
+        });
+    }
+
+    /// The theme's own listing is not yet up to date with a deletion that the site reports.
+    #[gpui::test]
+    async fn test_a_deleted_file_another_folder_still_lists_is_removed(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let site = env.dir.path().to_path_buf();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(site.join("a/.git"), json!({}))
+            .await;
+        save(&env, &site.join(".gitignore"), "a\n").await;
+        let (_, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let functions = folders[1].join("functions.php");
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(functions.clone(), true)], true, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+
+        std::fs::remove_file(&functions).unwrap();
+        report(&wiring, &site, "a/functions.php", cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), Vec::<String>::new());
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        assert_eq!(read_index(&index).unread_count(), 0);
+    }
+
+    /// `work` is WordPress only through the themes in it, until it gets a `package.json`; then
+    /// theme `a` is closed while theme `b` stays.
+    #[gpui::test(iterations = 10)]
+    async fn test_a_folder_that_left_wordpress_brings_nothing_new(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let work = env.dir.path().join("work");
+        let (first, second) = (work.join("a"), work.join("b"));
+        theme_in(&env, &first, "a_hook").await;
+        theme_in(&env, &second, "b_hook").await;
+        let own = work.join("own.php");
+        let big = work.join("big.php");
+        let too_big = format!("<?php\n{}", " ".repeat(MAX_INDEXED_FILE_BYTES));
+        save(&env, &own, "<?php\ndo_action('own_hook');\n").await;
+        save(&env, &big, &too_big).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        for folder in [&work, &first, &second] {
+            open(&project, folder, cx).await;
+        }
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        std::fs::write(work.join("package.json"), "{}").unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        close(&project, &first, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["b_hook", "own_hook"]);
+
+        save(
+            &env,
+            &first.join("functions.php"),
+            "<?php\ndo_action('a2_hook');\n",
+        )
+        .await;
+        save(
+            &env,
+            &first.join("new.php"),
+            "<?php\ndo_action('new_hook');\n",
+        )
+        .await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["b_hook", "own_hook"]);
+
+        save(
+            &env,
+            &second.join("functions.php"),
+            "<?php\ndo_action('b2_hook');\n",
+        )
+        .await;
+        save(&env, &own, "<?php\ndo_action('own2_hook');\n").await;
+        save(&env, &big, "<?php\ndo_action('small_hook');\n").await;
+        cx.run_until_parked();
+        assert_eq!(
+            hook_names(&panel, cx),
+            ["b2_hook", "own2_hook", "small_hook"]
+        );
+
+        delete(&env, &own).await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["b2_hook", "small_hook"]);
+
+        std::fs::remove_file(work.join("package.json")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(
+            hook_names(&panel, cx),
+            ["a2_hook", "b2_hook", "new_hook", "small_hook"]
+        );
+    }
+
+    /// The batch that was running when theme `a` closed has put its file back, and the next
+    /// round is still to forget it.
+    #[gpui::test]
+    async fn test_a_file_about_to_be_forgotten_is_not_followed(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (_, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let functions = folders[1].join("functions.php");
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(functions.clone(), true)], true, cx)
+        });
+        cx.run_until_parked();
+        wiring.update(cx, |wiring, _| {
+            wiring.wordpress.retain(|_, root| **root != *folders[1]);
+        });
+        leave(&wiring, &folders[0], cx);
+        wiring.update(cx, |wiring, _| {
+            wiring.worker = Some(Task::ready(()));
+            wiring
+                .stale_roots
+                .push((folders[1].as_path().into(), Arc::default()));
+        });
+        report(&wiring, &folders[0], "a/functions.php", cx);
+        start_worker(&wiring, cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), Vec::<String>::new());
+    }
+
+    /// Marks the folder `root` as one that left WordPress.
+    fn leave(wiring: &Entity<Wiring>, root: &Path, cx: &mut gpui::VisualTestContext) {
+        wiring.update(cx, |wiring, _| {
+            let id = wiring
+                .wordpress
+                .iter()
+                .find(|(_, folder)| folder.as_ref() == root)
+                .map(|(id, _)| *id)
+                .expect("the folder is known");
+            wiring.left.insert(id);
+        });
+    }
+
+    /// Lets a held queue run.
+    fn start_worker(wiring: &Entity<Wiring>, cx: &mut gpui::VisualTestContext) {
+        wiring.update(cx, |wiring, cx| {
+            wiring.worker = None;
+            wiring.queue(std::iter::empty(), false, cx);
+        });
+    }
+
+    /// A theme that left, indexed; the site comes to ignore it, and the theme reports a save
+    /// while that "forget" waits or, with `taken`, runs.
+    async fn edit_in_a_left_folder_during_a_forget(taken: bool, cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let site = env.dir.path().to_path_buf();
+        let theme = site.join("a");
+        let functions = theme.join("functions.php");
+        theme_in(&env, &theme, "theme_hook").await;
+        let fs = env.app_state.fs.as_fake();
+        fs.insert_tree(theme.join(".git"), json!({})).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        open(&project, &site, cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        know_open_folders(&wiring, cx);
+        leave(&wiring, &theme, cx);
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(functions.clone(), true)], true, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+
+        fs.insert_file(site.join(".gitignore"), b"a\n".to_vec())
+            .await;
+        for _ in 0..10_000 {
+            if wiring.read_with(cx, |wiring, _| wiring.pending.contains_key(&functions))
+                || !cx.executor().tick()
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            wiring.read_with(cx, |wiring, _| wiring.pending.get(&functions).copied()),
+            Some(false)
+        );
+        if taken {
+            tick_until_taken(&wiring, cx);
+        }
+        report(&wiring, &theme, "functions.php", cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), Vec::<String>::new());
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_save_in_a_left_folder_does_not_undo_a_waiting_forget(cx: &mut TestAppContext) {
+        edit_in_a_left_folder_during_a_forget(false, cx).await;
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_save_in_a_left_folder_does_not_undo_a_running_forget(cx: &mut TestAppContext) {
+        edit_in_a_left_folder_during_a_forget(true, cx).await;
+    }
+
+    /// The save is told of while the first read of the file is on its way.
+    #[gpui::test(iterations = 20)]
+    async fn test_a_save_in_a_left_folder_during_the_first_read_is_followed(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (_, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let plugin = folders[0].join("plugin.php");
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        leave(&wiring, &folders[0], cx);
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(plugin.clone(), true)], true, cx)
+        });
+        tick_until_taken(&wiring, cx);
+        report(&wiring, &folders[0], "plugin.php", cx);
+        for _ in 0..200 {
+            if read_index(&index).contains_file(&plugin) {
+                break;
+            }
+            cx.executor().tick();
+        }
+        assert_eq!(wired_hooks(&wiring, cx), ["plugin_loaded_hook"]);
+        std::fs::write(&plugin, "<?php\ndo_action('edited_hook');\n").unwrap();
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["edited_hook"]);
+    }
+
+    /// What waits already, or is listed by a folder that has not left, is read though the index
+    /// does not have it.
+    #[gpui::test]
+    async fn test_a_left_folder_does_not_hold_back_what_others_bring(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (_, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let plugin = folders[0].join("plugin.php");
+        leave(&wiring, &folders[0], cx);
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(plugin.clone(), true)], true, cx)
+        });
+        report(&wiring, &folders[0], "plugin.php", cx);
+        report(&wiring, &folders[0], "a/functions.php", cx);
+        cx.run_until_parked();
+        assert_eq!(
+            wired_hooks(&wiring, cx),
+            ["plugin_loaded_hook", "theme_hook"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_followed_file_becomes_a_normal_one_or_goes_with_its_folder(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let plugin = folders[0].join("plugin.php");
+        leave(&wiring, &folders[0], cx);
+        wiring.update(cx, |wiring, _| wiring.worker = Some(Task::ready(())));
+        report(&wiring, &folders[0], "plugin.php", cx);
+        assert_eq!(wiring.read_with(cx, |wiring, _| wiring.only_known.len()), 1);
+        // The folder is WordPress again, and its scan queues the file.
+        wiring.update(cx, |wiring, cx| {
+            wiring.left.clear();
+            wiring.queue([(plugin.clone(), true)], false, cx);
+            assert!(wiring.only_known.is_empty());
+        });
+        start_worker(&wiring, cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["plugin_loaded_hook"]);
+
+        leave(&wiring, &folders[0], cx);
+        wiring.update(cx, |wiring, _| wiring.worker = Some(Task::ready(())));
+        report(&wiring, &folders[0], "plugin.php", cx);
+        close(&project, &folders[0], cx);
+        wiring.read_with(cx, |wiring, _| {
+            assert!(!wiring.only_known.contains(&plugin));
+        });
+    }
+
+    /// The site does not take what lies in its `vendor`, so it is no cover for a theme there.
+    #[gpui::test]
+    async fn test_a_folder_lists_nothing_of_its_vendor_for_a_left_one(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let site = env.dir.path().to_path_buf();
+        let theme = site.join("vendor/t");
+        theme_in(&env, &theme, "theme_hook").await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        open(&project, &site, cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        know_open_folders(&wiring, cx);
+        leave(&wiring, &theme, cx);
+        save(
+            &env,
+            &theme.join("new.php"),
+            "<?php\ndo_action('new_hook');\n",
+        )
+        .await;
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), Vec::<String>::new());
+    }
+
+    /// The batch running while the folder around is closed puts that folder's files back before
+    /// they are forgotten, and they fill the hook cap: the covered file is read once more.
+    #[gpui::test(iterations = 20)]
+    async fn test_a_covered_file_over_the_hook_cap_is_read_when_there_is_room(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let functions = folders[1].join("functions.php");
+        // Many, as a batch is read in no set order: one of them all but surely comes first.
+        let others: Vec<PathBuf> = (0..20)
+            .map(|number| folders[0].join(format!("other{number}.php")))
+            .collect();
+        let files: Vec<(PathBuf, bool)> = others
+            .iter()
+            .chain([&functions])
+            .map(|path| (path.clone(), true))
+            .collect();
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        *write_index(&index) = WordPressIndex::with_hook_cap(3);
+        for path in &others {
+            std::fs::write(path, "<?php\n").unwrap();
+        }
+        wiring.update(cx, |wiring, cx| wiring.queue(files.clone(), true, cx));
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+
+        for path in files.iter().map(|(path, _)| path) {
+            std::fs::write(
+                path,
+                "<?php\ndo_action('theme_hook');\ndo_action('more_hook');\n",
+            )
+            .unwrap();
+        }
+        wiring.update(cx, |wiring, cx| wiring.queue(files, true, cx));
+        tick_until_taken(&wiring, cx);
+        close(&project, &folders[0], cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["more_hook", "theme_hook"]);
+        assert!(read_index(&index).contains_file(&functions));
+    }
+
+    /// Both folders git-ignore the file but include it in the scan, so they list it, while a
+    /// change of it counts as a "forget".
+    #[gpui::test(iterations = 10)]
+    async fn test_a_waiting_forget_of_an_included_file_goes_with_the_closed_folder(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(
+                        &json!({
+                            "zenith": { "wordpress": { "enabled": false } },
+                            "file_scan_inclusions": ["**/functions.php"],
+                        })
+                        .to_string(),
+                        cx,
+                    )
+                    .unwrap();
+            });
+        });
+        let site = env.dir.path().to_path_buf();
+        let theme = site.join("a");
+        let functions = theme.join("functions.php");
+        theme_in(&env, &theme, "theme_hook").await;
+        let fs = env.app_state.fs.as_fake();
+        fs.insert_tree(theme.join(".git"), json!({})).await;
+        save(&env, &theme.join(".gitignore"), "functions.php\n").await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        open(&project, &site, cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        know_open_folders(&wiring, cx);
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(functions.clone(), true)], true, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+
+        wiring.update(cx, |wiring, _| wiring.worker = Some(Task::ready(())));
+        report(&wiring, &site, "a/functions.php", cx);
+        assert_eq!(
+            wiring.read_with(cx, |wiring, _| wiring.pending.get(&functions).copied()),
+            Some(false)
+        );
+        close(&project, &site, cx);
+        start_worker(&wiring, cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
     }
 }
