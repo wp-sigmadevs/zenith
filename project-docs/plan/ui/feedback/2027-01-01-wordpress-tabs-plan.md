@@ -232,6 +232,8 @@ Gate per chunk, on GitHub: tests and clippy for `zenith_wordpress` (C1 also `zen
 ## 5. Limits, risks, left out
 
 - **Not followed:** values set in a parent class or another file, helper functions, and hook loader classes. Those show `{…}` or no badge.
+- **Not seen, the first value is shown:** a property set by a computed name through another variable (`$i->$k = $v`), and a variable that a called function changes by reference.
+- **Empty `permission_callback`** (`false`, `''`, `null`, `[]`): WordPress checks nothing then, so the row has the warning too. C5 shows each text through `visible_text`.
 - **Least certain part:** the context badge. It is exact or missing, so some plugins will show few badges.
 - **More work per file:** files with these calls are parsed twice. Aim: building the lists for 10,000 entries stays under 50 ms in the background. To be measured.
 - **When a folder closes** the lists are built on the main thread, as the hooks are today (WPP:247, 313).
