@@ -1,6 +1,6 @@
 //! The tokens of a PHP file and how its brackets pair. The text is untrusted: one pass, no
-//! recursion. There is no ceiling on the number of tokens, so the caller limits the size of the
-//! source it passes.
+//! recursion. [`Lexed::new`] has no ceiling on the number of tokens, so its caller limits the size
+//! of the source it passes; [`Lexed::up_to`] stops at one.
 
 use std::ops::Range;
 
@@ -108,8 +108,8 @@ fn after_open_tag(source: &str, from: usize) -> Option<usize> {
 }
 
 /// The tokens of a PHP file, comments and the HTML outside its tags left out. A source with no
-/// open tag is all PHP.
-fn lex(source: &str, max_line_bytes: usize) -> Vec<Token<'_>> {
+/// open tag is all PHP. The flag says that there was more than `max_tokens`.
+fn lex(source: &str, max_line_bytes: usize, max_tokens: usize) -> (Vec<Token<'_>>, bool) {
     let bytes = source.as_bytes();
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(at, _)| at + 1))
@@ -192,6 +192,9 @@ fn lex(source: &str, max_line_bytes: usize) -> Vec<Token<'_>> {
             _ if rest.starts_with(b"?>") => Some(";"),
             _ => source.get(at..end),
         };
+        if tokens.len() == max_tokens {
+            return (tokens, true);
+        }
         tokens.push(Token {
             kind,
             text: text.unwrap_or(""),
@@ -202,7 +205,7 @@ fn lex(source: &str, max_line_bytes: usize) -> Vec<Token<'_>> {
         });
         at = end;
     }
-    tokens
+    (tokens, false)
 }
 
 /// The tokens of a PHP file with its brackets paired.
@@ -213,13 +216,20 @@ pub struct Lexed<'a> {
     /// Set when the brackets do not pair: the outermost one still open at the first that does
     /// not fit (or is never closed), 0 where none is open.
     pub unpaired: Option<usize>,
+    /// Set when the ceiling given to [`Lexed::up_to`] stopped the reading.
+    pub cut: bool,
 }
 
 impl<'a> Lexed<'a> {
     /// Reads `source`, comments and the HTML outside its PHP tags left out. A source with no open
     /// tag is all PHP. Tokens on a line over `max_line_bytes` are marked `long`.
     pub fn new(source: &'a str, max_line_bytes: usize) -> Self {
-        let tokens = lex(source, max_line_bytes);
+        Self::up_to(source, max_line_bytes, usize::MAX)
+    }
+
+    /// Like [`Lexed::new`], but holds `max_tokens` at most and sets `cut` when there are more.
+    pub fn up_to(source: &'a str, max_line_bytes: usize, max_tokens: usize) -> Self {
+        let (tokens, cut) = lex(source, max_line_bytes, max_tokens);
         let mut matching = vec![tokens.len(); tokens.len()];
         let mut open = Vec::new();
         let mut unpaired = None;
@@ -252,6 +262,7 @@ impl<'a> Lexed<'a> {
             tokens,
             matching,
             unpaired,
+            cut,
         }
     }
 

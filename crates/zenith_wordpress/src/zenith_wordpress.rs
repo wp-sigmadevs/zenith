@@ -1,8 +1,11 @@
+mod registrations;
 mod setup;
 pub mod wp_hooks_panel;
+pub use registrations::{Permission, RestMethod, RestNotRead, RestRoute};
 pub use setup::{WordPressSettings, init};
 pub use wp_hooks_panel::{ToggleWpHooksPanel, WpHooksPanel};
 
+use registrations::FileExtras;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
@@ -280,7 +283,9 @@ pub struct WordPressIndex {
     indexed_files: HashMap<PathBuf, HashSet<String>>,
     /// The project folders being indexed, which name the source of a hook.
     roots: Vec<PathBuf>,
-    /// Definitions plus listeners held, kept in step with the two maps.
+    /// What each file registers besides hooks; a file with nothing has no entry.
+    extras: BTreeMap<PathBuf, FileExtras>,
+    /// Definitions, listeners and routes held, kept in step with the three maps.
     hook_count: usize,
     hook_cap: usize,
     /// `$wp_version` of each `wp-includes/version.php`.
@@ -330,6 +335,7 @@ impl WordPressIndex {
             listeners_by_name: BTreeMap::new(),
             indexed_files: HashMap::new(),
             roots: Vec::new(),
+            extras: BTreeMap::new(),
             hook_count: 0,
             hook_cap,
             core_versions: BTreeMap::new(),
@@ -351,7 +357,8 @@ impl WordPressIndex {
         }
         let (definitions, listeners) = scan_php_source(&file_path, content);
         let version = core_version_in(&file_path, content);
-        if self.insert_scanned(file_path.clone(), definitions, listeners) {
+        let extras = registrations::scan(&file_path, content);
+        if self.insert_file(file_path.clone(), definitions, listeners, extras) {
             self.set_core_version(file_path, version);
         }
     }
@@ -392,10 +399,34 @@ impl WordPressIndex {
         definitions: Vec<HookDefinition>,
         listeners: Vec<HookListener>,
     ) -> bool {
+        self.insert_file(
+            file_path,
+            definitions,
+            listeners,
+            Some(FileExtras::default()),
+        )
+    }
+
+    /// [`Self::insert_scanned`] with what the file registers. `extras` is `None` for a file that
+    /// could not be read through, and then what it registered before stays.
+    fn insert_file(
+        &mut self,
+        file_path: PathBuf,
+        definitions: Vec<HookDefinition>,
+        listeners: Vec<HookListener>,
+        extras: Option<FileExtras>,
+    ) -> bool {
+        let extras = extras
+            .or_else(|| self.extras.get(&file_path).cloned())
+            // Never read through, so there is nothing to keep, and that is said.
+            .unwrap_or_else(|| FileExtras {
+                cut: true,
+                ..FileExtras::default()
+            });
         self.remove_file(&file_path);
         // ponytail: a flat ceiling on hooks held (about 500k fit in a few hundred MiB); a smarter
         // eviction (oldest file first) only matters if real trees reach it.
-        let added = definitions.len() + listeners.len();
+        let added = definitions.len() + listeners.len() + extras.routes.len();
         if self.hook_count + added > self.hook_cap {
             self.capped.insert(file_path.clone());
             self.over_hook_cap.insert(file_path);
@@ -417,8 +448,32 @@ impl WordPressIndex {
                 .or_default()
                 .push(listener);
         }
+        if extras != FileExtras::default() {
+            self.extras.insert(file_path.clone(), extras);
+        }
         self.indexed_files.insert(file_path, names);
         true
+    }
+
+    /// The REST routes outside WordPress itself, by file and line.
+    pub fn rest_routes(&self) -> Vec<RestRoute> {
+        self.extras
+            .iter()
+            .filter(|(path, _)| !self.in_core(path))
+            .flat_map(|(_, extras)| extras.routes.iter().cloned())
+            .collect()
+    }
+
+    /// What [`Self::rest_routes`] is missing.
+    pub fn rest_not_read(&self) -> RestNotRead {
+        let mut not_read = RestNotRead::default();
+        for (path, extras) in &self.extras {
+            if !self.in_core(path) {
+                not_read.calls += extras.not_readable;
+                not_read.cut_files += usize::from(extras.cut);
+            }
+        }
+        not_read
     }
 
     pub fn add_root(&mut self, root: &Path) {
@@ -454,6 +509,9 @@ impl WordPressIndex {
         self.unopenable.remove(file_path);
         self.capped.remove(file_path);
         self.over_hook_cap.remove(file_path);
+        if let Some(extras) = self.extras.remove(file_path) {
+            self.hook_count -= extras.routes.len();
+        }
         for name in self.indexed_files.remove(file_path).unwrap_or_default() {
             if let Some(defs) = self.definitions_by_name.get_mut(&name) {
                 let before = defs.len();
@@ -487,6 +545,13 @@ impl WordPressIndex {
         self.capped.retain(|file| !gone(file));
         self.over_hook_cap.retain(|file| !gone(file));
         let mut removed = 0;
+        self.extras.retain(|file, extras| {
+            let stays = !gone(file);
+            if !stays {
+                removed += extras.routes.len();
+            }
+            stays
+        });
         for defs in self.definitions_by_name.values_mut() {
             let before = defs.len();
             defs.retain(|d| !gone(&d.file_path));

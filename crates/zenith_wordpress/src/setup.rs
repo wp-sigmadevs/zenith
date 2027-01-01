@@ -25,7 +25,7 @@ use zenith_php_tools::{ProjectKind, detect_project, read_regular, worktree_trust
 
 use crate::{
     IndexProgress, MAX_INDEXED_FILE_BYTES, ToggleWpHooksPanel, WordPressIndex, WpHooksPanel,
-    core_version_in, scan_php_source,
+    core_version_in, registrations, scan_php_source,
     wp_hooks_panel::{FolderKind, ReindexRequested, read_index},
 };
 
@@ -895,12 +895,13 @@ fn apply_changes(
                 (
                     scan_php_source(&path, &content),
                     core_version_in(&path, &content),
+                    registrations::scan(&path, &content),
                 )
             });
         let mut index = write_index(index);
         let indexed = match scanned {
-            Some(((definitions, listeners), version)) => {
-                let indexed = index.insert_scanned(path.clone(), definitions, listeners);
+            Some(((definitions, listeners), version, extras)) => {
+                let indexed = index.insert_file(path.clone(), definitions, listeners, extras);
                 if indexed {
                     index.set_core_version(path, version);
                 }
@@ -3610,5 +3611,166 @@ mod tests {
         start_worker(&wiring, cx);
         cx.run_until_parked();
         assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+    }
+
+    fn route_file(route: &str) -> String {
+        format!("<?php\nregister_rest_route('shop/v1','{route}',['callback'=>'c']);\n")
+    }
+
+    fn route_names(panel: &Entity<WpHooksPanel>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+        let mut routes: Vec<String> = read_index(&index)
+            .rest_routes()
+            .into_iter()
+            .map(|route| route.route)
+            .collect();
+        routes.sort();
+        routes
+    }
+
+    #[gpui::test]
+    async fn test_i1_a_saved_route_is_replaced_and_a_deleted_one_goes(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        let file = env.dir.path().join("rest.php");
+        save(&env, &file, &route_file("/orders")).await;
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), ["/shop/v1/orders"]);
+        save(&env, &file, &route_file("/carts")).await;
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), ["/shop/v1/carts"]);
+        delete(&env, &file).await;
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), Vec::<String>::new());
+    }
+
+    #[gpui::test]
+    async fn test_i3_a_half_typed_save_keeps_the_last_routes(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        let file = env.dir.path().join("rest.php");
+        let call = "register_rest_route('shop/v1','/orders',['methods'=>'GET','callback'=>[Orders::class,'index'],'permission_callback'=>'can_view'])";
+        save(&env, &file, &format!("<?php\n{call};\n")).await;
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), ["/shop/v1/orders"]);
+        let half = call.strip_suffix(')').expect("ends with it");
+        save(
+            &env,
+            &file,
+            &format!("<?php\ndo_action('typed_hook');\n{half};\n"),
+        )
+        .await;
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), ["/shop/v1/orders"]);
+        // The hooks are those of the text as it is now.
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook", "typed_hook"]);
+    }
+
+    /// A site with a theme inside it, each with a route of its own.
+    #[gpui::test]
+    async fn test_i4_closing_folders_keeps_the_routes_the_open_one_covers(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let site = env.dir.path().to_path_buf();
+        let theme = site.join("a");
+        theme_in(&env, &theme, "theme_hook").await;
+        save(&env, &site.join("rest.php"), &route_file("/site")).await;
+        save(&env, &theme.join("rest.php"), &route_file("/theme")).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        let both: &[&str] = &["/shop/v1/site", "/shop/v1/theme"];
+        // The site lists the theme's files too; the theme only its own.
+        for (first, left, second) in [(&theme, both, &site), (&site, &["/shop/v1/theme"], &theme)] {
+            open(&project, &site, cx).await;
+            open(&project, &theme, cx).await;
+            cx.run_until_parked();
+            let panel = panel_of(&workspace, cx).expect("panel added");
+            assert_eq!(route_names(&panel, cx), both);
+            close(&project, first, cx);
+            cx.run_until_parked();
+            assert_eq!(route_names(&panel, cx), left);
+            close(&project, second, cx);
+            cx.run_until_parked();
+            assert_eq!(route_names(&panel, cx), Vec::<String>::new());
+        }
+    }
+
+    /// The files here register a route and have no hook.
+    #[gpui::test(iterations = 10)]
+    async fn test_i5_a_folder_that_left_wordpress_brings_no_new_route(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let work = env.dir.path().join("work");
+        let theme = work.join("a");
+        theme_in(&env, &theme, "a_hook").await;
+        let own = work.join("own.php");
+        save(&env, &own, &route_file("/own")).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        open(&project, &work, cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        std::fs::write(work.join("package.json"), "{}").unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), ["/shop/v1/own"]);
+
+        save(&env, &work.join("new.php"), &route_file("/new")).await;
+        save(&env, &own, &route_file("/own2")).await;
+        cx.run_until_parked();
+        assert_eq!(route_names(&panel, cx), ["/shop/v1/own2"]);
+    }
+
+    fn three_routes(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        let calls = "register_rest_route('a','/b');\n".repeat(3);
+        std::fs::write(&path, format!("<?php\n{calls}")).unwrap();
+        path
+    }
+
+    #[test]
+    fn test_i7_routes_count_in_the_entry_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [Arc::<Path>::from(dir.path())];
+        let file = three_routes(dir.path(), "a.php");
+        let index = RwLock::new(WordPressIndex::with_hook_cap(2));
+        apply_changes(
+            &index,
+            HashMap::from([(file.clone(), true)]),
+            &roots,
+            MAX_INDEXED_FILES,
+        );
+        let index = read_index(&index);
+        assert!(index.rest_routes().is_empty());
+        assert!(!index.contains_file(&file));
+        assert!(index.over_hook_cap.contains(&file));
+    }
+
+    /// What a removed file or folder held is free for others.
+    #[test]
+    fn test_removed_routes_no_longer_count_in_the_entry_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [Arc::<Path>::from(dir.path())];
+        let (a, b, c) = (
+            three_routes(dir.path(), "a.php"),
+            three_routes(dir.path(), "b.php"),
+            three_routes(dir.path(), "c.php"),
+        );
+        let index = RwLock::new(WordPressIndex::with_hook_cap(3));
+        let read = |path: &PathBuf| {
+            apply_changes(
+                &index,
+                HashMap::from([(path.clone(), true)]),
+                &roots,
+                MAX_INDEXED_FILES,
+            );
+            read_index(&index).contains_file(path)
+        };
+        assert!(read(&a));
+        write_index(&index).remove_file(&a);
+        assert!(read(&b));
+        write_index(&index).remove_dir(dir.path());
+        assert!(read(&c));
     }
 }
