@@ -142,6 +142,8 @@ pub(crate) struct Scan {
     /// The file's brackets do not pair, as while it is being typed. Only what stands before the
     /// break is read then.
     pub(crate) unpaired: bool,
+    /// At least one route past [`MAX_ROUTES_PER_FILE`] was left out.
+    pub(crate) cut: bool,
 }
 
 /// Reads a file the application puts `api_prefix` in front of: empty for nothing, `None` when it
@@ -167,6 +169,7 @@ pub(crate) fn scan_file(file_path: &Path, content: &str, api_prefix: Option<&str
         unplaced_names: scanner.unplaced_names,
         unplaced: scanner.unplaced,
         unpaired: scanner.unpaired.is_some(),
+        cut: scanner.cut,
     }
 }
 
@@ -486,6 +489,8 @@ struct Scanner<'a> {
     routes: Vec<RouteEntry>,
     unplaced_names: Vec<String>,
     unplaced: usize,
+    /// A route was left out for the per-file ceiling; the rest of the file is not read.
+    cut: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -529,6 +534,7 @@ impl<'a> Scanner<'a> {
             routes: Vec::new(),
             unplaced_names: Vec::new(),
             unplaced: 0,
+            cut: false,
         }
     }
 
@@ -670,7 +676,7 @@ impl<'a> Scanner<'a> {
             while scopes.last().is_some_and(|(end, _)| *end <= at) {
                 scopes.pop();
             }
-            if self.kept() >= MAX_ROUTES_PER_FILE {
+            if self.cut {
                 break;
             }
             let Some(token) = self.tokens.get(at).copied() else {
@@ -1123,10 +1129,14 @@ impl<'a> Scanner<'a> {
         also_patch: bool,
     ) {
         let refused = |text: &str| text.len() > MAX_ROUTE_FIELD_BYTES || text.contains('\n');
-        if self.kept() >= MAX_ROUTES_PER_FILE
-            || name.as_deref().is_some_and(refused)
+        if name.as_deref().is_some_and(refused)
             || action.as_deref().is_some_and(refused)
+            || uri.as_deref().is_some_and(refused)
         {
+            return;
+        }
+        if self.kept() >= MAX_ROUTES_PER_FILE {
+            self.cut = true;
             return;
         }
         let name = name.filter(|name| !name.is_empty());
@@ -1135,9 +1145,6 @@ impl<'a> Scanner<'a> {
             self.unplaced_names.extend(name);
             return;
         };
-        if refused(&uri) {
-            return;
-        }
         let Some(token) = self.tokens.get(start) else {
             return;
         };
@@ -1844,5 +1851,16 @@ mod tests {
             scan.unplaced_names,
             ["profile.show", "profile.edit", "profile.update"]
         );
+    }
+
+    #[test]
+    fn test_a_refused_route_past_the_ceiling_is_not_a_cut() {
+        let full = "Route::get('/a', 'C@m');\n".repeat(MAX_ROUTES_PER_FILE);
+        let cut = |last: &str| {
+            let source = format!("<?php\n{full}Route::get('/{last}', 'C@m');\n");
+            scan_file(Path::new("routes/web.php"), &source, Some("")).cut
+        };
+        assert!(!cut(&"y".repeat(MAX_ROUTE_FIELD_BYTES + 1)));
+        assert!(cut("y"));
     }
 }

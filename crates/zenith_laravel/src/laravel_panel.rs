@@ -91,6 +91,12 @@ pub(crate) struct Lists {
     unread: [usize; 3],
     /// Route files that were not read, and whether there are more than counted.
     unread_files: (usize, bool),
+    /// Per chip, those of them that are remembered.
+    chip_unread_files: [usize; 3],
+    /// A route file has routes that were left out.
+    routes_cut: bool,
+    /// A folder has views that were left out.
+    views_left_out: bool,
 }
 
 impl Lists {
@@ -111,6 +117,9 @@ impl Lists {
             web_routes,
             unread_files,
             more_unread_files,
+            unread_paths,
+            routes_cut,
+            views_left_out,
         } = listing;
         route_files.sort_by(|a, b| a.0.cmp(&b.0));
         sort_views(&mut views);
@@ -121,6 +130,8 @@ impl Lists {
                 .map(|(.., unplaced)| unplaced)
                 .sum::<usize>()
         });
+        let chip_unread_files = [RouteChip::All, RouteChip::Web, RouteChip::Api]
+            .map(|chip| unread_paths.iter().filter(|path| chip.holds(path)).count());
         let routes: Vec<RouteEntry> = route_files
             .into_iter()
             .flat_map(|(_, routes, _)| routes)
@@ -149,6 +160,9 @@ impl Lists {
             api_count,
             unread,
             unread_files: (unread_files, more_unread_files),
+            chip_unread_files,
+            routes_cut,
+            views_left_out,
         }
     }
 }
@@ -186,6 +200,11 @@ pub struct LaravelPanel {
     unread: [usize; 3],
     /// As [`Lists::unread_files`].
     unread_files: (usize, bool),
+    /// As [`Lists::chip_unread_files`], indexed by [`RouteChip`].
+    chip_unread_files: [usize; 3],
+    /// As [`Lists::routes_cut`] and [`Lists::views_left_out`].
+    routes_cut: bool,
+    views_left_out: bool,
     /// `routes/web.php`, when it was read.
     web_routes: Option<PathBuf>,
     /// Made on the first render, which has the window `new` lacks.
@@ -245,6 +264,9 @@ impl LaravelPanel {
             api_count: 0,
             unread: [0; 3],
             unread_files: (0, false),
+            chip_unread_files: [0; 3],
+            routes_cut: false,
+            views_left_out: false,
             web_routes: None,
             filter: None,
             rows: Vec::new(),
@@ -294,6 +316,8 @@ impl LaravelPanel {
         (self.web_count, self.api_count) = (lists.web_count, lists.api_count);
         self.unread = lists.unread;
         self.unread_files = lists.unread_files;
+        self.chip_unread_files = lists.chip_unread_files;
+        (self.routes_cut, self.views_left_out) = (lists.routes_cut, lists.views_left_out);
         self.build_rows(selected);
     }
 
@@ -987,18 +1011,33 @@ impl LaravelPanel {
         }
         if self.rows.is_empty() {
             let unread = self.unread[self.chip as usize];
-            let message = if self.active_tab == LaravelPanelTab::Routes
-                && self.listed(self.chip) == 0
-                && unread > 0
-            {
-                unread_text(unread)
+            let none_listed =
+                self.active_tab == LaravelPanelTab::Routes && self.listed(self.chip) == 0;
+            // A folder still being read may bring some.
+            if none_listed && self.loading {
+                return self.render_loading();
+            }
+            // One of the chip's files may be among those not read, so it is not denied.
+            let unread_files = none_listed
+                .then(|| {
+                    let count = self.chip_unread_files[self.chip as usize];
+                    unread_files_text((count, self.unread_files.1))
+                })
+                .flatten();
+            let (message, spoken) = if none_listed && unread > 0 {
+                let message = unread_text(unread);
+                (message.clone(), message)
+            } else if let Some(files) = unread_files {
+                let spoken = format!("{files}. {UNREAD_FILES_WHY}");
+                (files, spoken)
             } else {
-                no_match_text(self.active_tab, self.chip, &self.search_query)
+                let message = no_match_text(self.active_tab, self.chip, &self.search_query);
+                (message.clone(), message)
             };
             return div()
                 .id("zenith-laravel-no-match")
                 .role(Role::Status)
-                .aria_label(message.clone())
+                .aria_label(spoken)
                 .p(px(12.))
                 .child(
                     Label::new(message)
@@ -1210,8 +1249,20 @@ fn more_unread_text(count: usize) -> Option<String> {
     }
 }
 
-const UNREAD_FILES_WHY: &str =
-    "A route file over 1 MiB, or past the limit of 2,000 files, is not read.";
+const UNREAD_FILES_WHY: &str = "A route file over 1 MiB, past the limit of 2,000 files or \
+    100,000 routes, or that cannot be opened, is not read.";
+
+/// The footer's short text for routes left out of a file, and why.
+const ROUTES_CUT: (&str, &str) = (
+    "not all routes read",
+    "Only the first 5,000 routes of a file are read.",
+);
+
+/// The same for the views of a folder.
+const VIEWS_LEFT_OUT: (&str, &str) = (
+    "not all views read",
+    "Only the first 20,000 views of a folder are read.",
+);
 
 /// What to say of the route files that were not read, if any: their number, and whether there
 /// are more than that.
@@ -1418,7 +1469,12 @@ impl Render for LaravelPanel {
         }
         let unread_files = unread_files_text(self.unread_files)
             .filter(|_| self.active_tab == LaravelPanelTab::Routes);
-        let footer = (total > 0 || unread_files.is_some()).then(|| {
+        // What a cap left out of this tab.
+        let left_out = match self.active_tab {
+            LaravelPanelTab::Routes => self.routes_cut.then_some(ROUTES_CUT),
+            LaravelPanelTab::Views => self.views_left_out.then_some(VIEWS_LEFT_OUT),
+        };
+        let footer = (total > 0 || unread_files.is_some() || left_out.is_some()).then(|| {
             let mut text = footer_text(
                 self.active_tab,
                 self.rows.len(),
@@ -1444,6 +1500,10 @@ impl Render for LaravelPanel {
                 full = format!("{full} · {files}. {UNREAD_FILES_WHY}");
                 text = with_problem(&text, files);
             }
+            if let Some((problem, why)) = left_out {
+                full = format!("{full} · {problem}. {why}");
+                text = with_problem(&text, problem);
+            }
             // A narrow panel cuts the text short: the tooltip has all of it.
             div()
                 .id("laravel-footer")
@@ -1454,6 +1514,7 @@ impl Render for LaravelPanel {
                     ToolFooter::new(text)
                         .warning(
                             unread_files.is_some()
+                                || left_out.is_some()
                                 || (self.active_tab == LaravelPanelTab::Routes
                                     && self.unread[self.chip as usize] > 0),
                         )
@@ -3402,6 +3463,215 @@ mod tests {
             "{tree}"
         );
         assert!(!tree.contains("No API routes"), "{tree}");
+    }
+
+    const NOT_READ_WHY: &str = "A route file over 1 MiB, past the limit of 2,000 files or \
+        100,000 routes, or that cannot be opened, is not read.";
+
+    /// Changes the index and tells the panel.
+    fn change_index(
+        fixture: &Fixture,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut LaravelIndex),
+    ) {
+        fixture.panel.update(cx, |panel, cx| {
+            change(&mut panel.index.write().unwrap());
+            panel.index_changed(cx);
+        });
+    }
+
+    fn tooltip_up(full: &str, cx: &mut VisualTestContext) -> bool {
+        draw_a11y(cx);
+        let footer = cx.debug_bounds("zenith-footer-warning").expect("a warning");
+        cx.simulate_mouse_move(footer.center(), None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        draw_a11y(cx);
+        cx.debug_bounds(Box::leak(format!("zenith-tooltip-{full}").into_boxed_str()))
+            .is_some()
+    }
+
+    #[gpui::test]
+    async fn a_chip_does_not_deny_routes_while_reading(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.loading = true;
+            panel.set_chip(RouteChip::Api, cx);
+        });
+        let tree = a11y_tree(cx);
+        assert!(!tree.contains("No API routes"), "{tree}");
+        assert!(tree.contains("Reading routes/*.php"), "{tree}");
+        fixture.panel.update(cx, |panel, cx| panel.loaded(cx));
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"No API routes\""), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn a_chip_whose_route_file_was_not_read_does_not_deny_routes(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        focus_panel(&fixture, cx);
+        let chip = |chip: RouteChip, cx: &mut VisualTestContext| {
+            fixture
+                .panel
+                .update(cx, |panel, cx| panel.set_chip(chip, cx));
+            a11y_tree(cx)
+        };
+        let not_read = format!("\"1 file not read. {NOT_READ_WHY}\"");
+        change_index(&fixture, cx, |index| {
+            index.index_route_file(
+                PathBuf::from("/p/routes/admin.php"),
+                "<?php\nRoute::get('/a', 'C@m');\n",
+            );
+            index.note_unread(Path::new("/p"), PathBuf::from("/p/routes/api.php"));
+        });
+
+        let tree = chip(RouteChip::Api, cx);
+        assert!(tree.contains(&not_read), "{tree}");
+        assert!(!tree.contains("No API routes"), "{tree}");
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_search_query("zz".into(), cx));
+        let tree = a11y_tree(cx);
+        assert!(tree.contains(&not_read), "{tree}");
+        assert!(!tree.contains("No API routes"), "{tree}");
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_search_query(String::new(), cx));
+
+        // web.php was read and has none.
+        let tree = chip(RouteChip::Web, cx);
+        assert!(tree.contains("\"No Web routes\""), "{tree}");
+
+        // A route with no address is said first.
+        change_index(&fixture, cx, |index| {
+            index.index_route_file(
+                PathBuf::from("/p/shop/routes/api.php"),
+                "<?php\nRoute::get('/c'.$x, 'C@m');\n",
+            );
+        });
+        let tree = chip(RouteChip::Api, cx);
+        assert!(
+            tree.contains("\"1 route has an address that cannot be read\""),
+            "{tree}"
+        );
+
+        // Read and empty, then absent.
+        change_index(&fixture, cx, |index| {
+            index.remove_file(Path::new("/p/shop/routes/api.php"));
+            index.index_route_file(PathBuf::from("/p/routes/api.php"), "<?php\n");
+        });
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"No API routes\""), "{tree}");
+        change_index(&fixture, cx, |index| {
+            index.remove_file(Path::new("/p/routes/api.php"));
+        });
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"No API routes\""), "{tree}");
+
+        // More were not read than are remembered: one of them may be api.php.
+        change_index(&fixture, cx, |index| {
+            index.max_unread = Some(0);
+            index.note_unread(Path::new("/p"), PathBuf::from("/p/routes/x.php"));
+        });
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains(&format!("\"some files not read. {NOT_READ_WHY}\"")),
+            "{tree}"
+        );
+        assert!(!tree.contains("No API routes"), "{tree}");
+    }
+
+    /// `named` named routes, `unnamed` without a name and `unplaced` without an address.
+    fn many_routes(named: usize, unnamed: usize, unplaced: usize) -> String {
+        let named = (0..named).map(|n| format!("Route::get('/r{n}', 'C@m')->name('n{n}');\n"));
+        let unnamed = (0..unnamed).map(|n| format!("Route::get('/u{n}', 'C@m');\n"));
+        let unplaced = (0..unplaced).map(|n| format!("Route::get('/p{n}'.$x, 'C@m');\n"));
+        std::iter::once("<?php\n".to_string())
+            .chain(named)
+            .chain(unnamed)
+            .chain(unplaced)
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn a_file_with_routes_left_out_is_said(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+
+        index_web(&fixture, &many_routes(4_998, 1, 1), cx);
+        let tree = a11y_tree(cx);
+        assert!(!tree.contains("not all routes read"), "{tree}");
+
+        for one_over in [many_routes(4_998, 2, 1), many_routes(4_998, 1, 2)] {
+            index_web(&fixture, &one_over, cx);
+            let tree = a11y_tree(cx);
+            assert!(tree.contains("not all routes read"), "{tree}");
+            assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+        }
+
+        index_web(&fixture, WEB, cx);
+        let tree = a11y_tree(cx);
+        assert!(!tree.contains("not all routes read"), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+    }
+
+    #[gpui::test]
+    async fn two_route_problems_are_both_said_on_the_routes_tab_only(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        index_web(&fixture, &many_routes(5_001, 0, 0), cx);
+        change_index(&fixture, cx, |index| {
+            index.note_unread(Path::new("/p"), PathBuf::from("/p/routes/api.php"));
+        });
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains(
+                "\"5,000 routes \u{b7} 1 file not read \u{b7} not all routes read \u{b7} routes/*.php\""
+            ),
+            "{tree}"
+        );
+        assert!(tooltip_up(
+            &format!(
+                "5,000 routes \u{b7} routes/*.php \u{b7} 1 file not read. {NOT_READ_WHY} \u{b7} \
+                 not all routes read. Only the first 5,000 routes of a file are read."
+            ),
+            cx
+        ));
+
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_tab(LaravelPanelTab::Views, cx));
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"1 view \u{b7} resources/views\""), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+    }
+
+    #[gpui::test]
+    async fn the_empty_card_stays_right_with_a_file_cut_or_not_read(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, &many_routes(0, 0, 5_001)).await;
+        focus_panel(&fixture, cx);
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains("\"5,000 routes have an address that cannot be read\""),
+            "{tree}"
+        );
+        assert!(
+            tree.contains("\"0 routes \u{b7} not all routes read \u{b7} routes/*.php\""),
+            "{tree}"
+        );
+
+        change_index(&fixture, cx, |index| {
+            index.remove_file(Path::new("/p/routes/web.php"));
+            index.note_unread(Path::new("/p"), PathBuf::from("/p/routes/web.php"));
+        });
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains(&format!("\"1 file not read. {NOT_READ_WHY}\"")),
+            "{tree}"
+        );
+        assert!(!tree.contains("No routes found"), "{tree}");
+        assert!(!tree.contains("not all routes read"), "{tree}");
     }
 
     #[gpui::test]

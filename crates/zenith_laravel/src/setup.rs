@@ -244,18 +244,27 @@ impl Wiring {
                 return;
             };
             let listed_root = snapshot.abs_path().clone();
-            let (files, left_out) = cx
+            let (files, left_out, views_skipped) = cx
                 .background_spawn(async move {
+                    // As many again may be indexed already, from changes; one more says there
+                    // are more.
+                    let routes = caps.route_files.saturating_add(MAX_UNREAD_FILES + 1);
+                    let views = caps.views.saturating_add(1);
                     (
                         indexable_files(&snapshot, caps),
-                        route_files_past_cap(&snapshot, caps),
+                        past_cap(&snapshot, Kind::Route, caps.route_files, routes),
+                        past_cap(&snapshot, Kind::View, caps.views, views),
                     )
                 })
                 .await;
             // Changes that arrived while listing are newer than the listing.
             if this
                 .update(cx, |this, cx| {
-                    let said = write_index(&this.index).note_left_out(&listed_root, left_out);
+                    let said = {
+                        let mut index = write_index(&this.index);
+                        let routes = index.note_left_out(&listed_root, left_out);
+                        index.note_views_left_out(&listed_root, views_skipped) || routes
+                    };
                     this.queue(files, false, cx);
                     if said {
                         this.publish_due = true;
@@ -633,18 +642,28 @@ fn indexable_files(snapshot: &Snapshot, caps: Caps) -> Vec<(PathBuf, bool)> {
     .collect()
 }
 
-/// The route files of a worktree that the listing leaves out for the cap on their number; no
-/// more than the index has a use for.
-fn route_files_past_cap(snapshot: &Snapshot, caps: Caps) -> Vec<PathBuf> {
+/// The files of `kind` in a worktree that the listing leaves out for the cap on their number,
+/// `most` of them at the most.
+fn past_cap(snapshot: &Snapshot, kind: Kind, cap: usize, most: usize) -> Vec<PathBuf> {
     snapshot
         .files(false, 0)
         .map(|entry| entry.path.as_ref())
-        .filter(|path| classify(path.as_unix_str()) == Some(Kind::Route))
-        .skip(caps.route_files)
-        // As many again may be indexed already, from changes; one more says there are more.
-        .take(caps.route_files.saturating_add(MAX_UNREAD_FILES + 1))
+        .filter(|path| classify(path.as_unix_str()) == Some(kind))
+        .skip(cap)
+        .take(most)
         .map(|path| snapshot.absolutize(path))
         .collect()
+}
+
+/// Whether there is something at `path`, so that not reading it is worth saying.
+fn is_there(path: &Path) -> bool {
+    !matches!(
+        std::fs::symlink_metadata(path),
+        Err(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    )
 }
 
 /// The batch as a list, removals first, so the room they free is there for the additions of the
@@ -657,7 +676,7 @@ fn removals_first(batch: HashMap<PathBuf, bool>) -> Vec<(PathBuf, bool)> {
 
 /// Indexes (`true`) or forgets (`false`) each file. A route file is read, bounded, refusing pipes
 /// and devices (a project can plant `web.php -> /dev/zero`); one that cannot be read or is over
-/// the size cap leaves the index. A view is a path only, nothing is read. A file outside `roots`
+/// the size cap leaves the index, and is noted as not read unless it is gone. A view is a path only, nothing is read. A file outside `roots`
 /// or outside `routes/` and `resources/views/` is ignored, and a new file is left out once its
 /// root holds the cap of its kind, counted against what is really indexed. The parse runs without
 /// the lock; the lock is held only to insert or remove.
@@ -701,8 +720,11 @@ fn apply_changes(
             Kind::Route => &mut room[slot].1,
         };
         if live && !known && *left == 0 {
-            if kind == Kind::Route {
-                write_index(index).note_unread(root, path);
+            match kind {
+                Kind::Route => write_index(index).note_unread(root, path),
+                Kind::View => {
+                    write_index(index).views_left_out.insert(root.to_path_buf());
+                }
             }
             continue;
         }
@@ -712,6 +734,8 @@ fn apply_changes(
         let too_large = bytes
             .as_ref()
             .is_some_and(|bytes| bytes.len() > MAX_ROUTE_FILE_BYTES);
+        let not_read =
+            too_large || (live && kind == Kind::Route && bytes.is_none() && is_there(&path));
         let routes = bytes.filter(|_| !too_large).map(|bytes| {
             let prefix = if path == root.join("routes/api.php") {
                 api_route_prefix(root)
@@ -723,10 +747,16 @@ fn apply_changes(
         let mut index = write_index(index);
         match (live, kind, routes) {
             (true, Kind::View, _) => index.index_view_path(&root.join("resources/views"), &path),
-            (true, Kind::Route, Some(routes)) => index.insert_route_file(path.clone(), routes),
+            (true, Kind::Route, Some(routes)) => {
+                index.insert_route_file(path.clone(), routes);
+                // Refused for the total of routes.
+                if !index.contains_file(&path) {
+                    index.note_unread(root, path.clone());
+                }
+            }
             _ => {
                 index.remove_file(&path);
-                if too_large {
+                if not_read {
                     index.note_unread(root, path.clone());
                 }
             }
@@ -2056,5 +2086,273 @@ mod tests {
         let tree = said(cx);
         assert!(!tree.contains("not read"), "{tree}");
         assert!(tree.contains("No routes found"), "{tree}");
+    }
+
+    /// A manual wiring over `env` with its own caps, and what `limit` sets on its index.
+    async fn limited<'a>(
+        env: &Env,
+        caps: Caps,
+        limit: impl FnOnce(&mut LaravelIndex),
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        Entity<Wiring>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (project, workspace, cx) = open_workspace(env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        wiring.update(cx, |wiring, _| {
+            wiring.caps = caps;
+            limit(&mut write_index(&wiring.index));
+        });
+        // The workspace owns it, as it does the one it makes.
+        let owned = wiring.clone();
+        workspace.update(cx, |_, cx| {
+            cx.on_release(move |_, _| drop(owned)).detach();
+        });
+        rescan(&wiring, &project, cx);
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleLaravelPanel);
+        (project, workspace, wiring, cx)
+    }
+
+    fn rescan(
+        wiring: &Entity<Wiring>,
+        project: &Entity<Project>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let worktree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+        wiring.update(cx, |wiring, cx| {
+            wiring.scans.clear();
+            let (id, root) =
+                worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.abs_path()));
+            let task = wiring.scan(worktree.clone(), root, cx);
+            wiring.scans.insert(id, task);
+        });
+    }
+
+    /// An app with one route file of one route for each name.
+    async fn app_with(names: &[&str], cx: &mut TestAppContext) -> Env {
+        let routes: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|name| (format!("{name}.php"), Value::String(route_source(name))))
+            .collect();
+        let tree = json!({ "artisan": "", "routes": routes });
+        setup_with(cx, json!({ "laravel": { "enabled": false } }), false, tree).await
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_route_file_that_cannot_be_opened_is_said(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let env = app_with(&["api", "web"], cx).await;
+        let api = env.dir.path().join("routes/api.php");
+        let mode = |mode| std::fs::set_permissions(&api, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        let (_, _, _, cx) = limited(&env, CAPS, |_| {}, cx).await;
+        let tree = said(cx);
+        assert!(
+            tree.contains("\"1 route \u{b7} 1 file not read \u{b7} routes/*.php\""),
+            "{tree}"
+        );
+
+        mode(0o644).unwrap();
+        add_file(&env, "routes/api.php", &route_source("api")).await;
+        let tree = said(cx);
+        assert!(tree.contains("\"2 routes \u{b7} routes/*.php\""), "{tree}");
+
+        // A link that leads nowhere is there too.
+        let link = env.dir.path().join("routes/zz.php");
+        std::os::unix::fs::symlink(env.dir.path().join("nowhere"), &link).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_file(link.to_str().unwrap(), Vec::new())
+            .await;
+        let tree = said(cx);
+        assert!(
+            tree.contains("\"2 routes \u{b7} 1 file not read \u{b7} routes/*.php\""),
+            "{tree}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_route_file_that_is_gone_is_not_said(cx: &mut TestAppContext) {
+        let env = app_with(&["gone", "web"], cx).await;
+        // The project still lists it.
+        std::fs::remove_file(env.dir.path().join("routes/gone.php")).unwrap();
+        let (_, _, _, cx) = limited(&env, CAPS, |_| {}, cx).await;
+        let tree = said(cx);
+        assert!(tree.contains("\"1 route \u{b7} routes/*.php\""), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn test_a_file_past_the_total_of_routes_is_said_until_it_fits(cx: &mut TestAppContext) {
+        let env = app_with(&["api", "web"], cx).await;
+        let (project, _, _, cx) = limited(&env, CAPS, |index| index.max_routes = Some(2), cx).await;
+        add_file(&env, "routes/zz.php", &route_source("zz")).await;
+        let tree = said(cx);
+        assert!(
+            tree.contains("\"2 routes \u{b7} 1 file not read \u{b7} routes/*.php\""),
+            "{tree}"
+        );
+
+        for name in ["routes/api.php", "routes/web.php"] {
+            delete(&env, &project, name, cx).await;
+        }
+        add_file(&env, "routes/zz.php", &route_source("zz")).await;
+        let tree = said(cx);
+        assert!(tree.contains("\"1 route \u{b7} routes/*.php\""), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn test_files_past_the_total_of_routes_are_not_listed_for_ever(cx: &mut TestAppContext) {
+        let env = app_with(&["a", "b", "c"], cx).await;
+        let limit = |index: &mut LaravelIndex| {
+            index.max_routes = Some(1);
+            index.max_unread = Some(1);
+        };
+        let (project, _, wiring, cx) = limited(&env, CAPS, limit, cx).await;
+        let tree = said(cx);
+        assert!(tree.contains("1 or more files not read"), "{tree}");
+
+        // With the one remembered gone, the folder is listed again.
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        let remembered = read_index(&index).unread.iter().next().cloned().unwrap();
+        let name = remembered.file_name().unwrap().to_str().unwrap();
+        delete(&env, &project, &format!("routes/{name}"), cx).await;
+        // Bounded steps: a folder listing itself for ever would never run out of work.
+        assert!((0..10_000).any(|_| !cx.executor().tick()));
+        let tree = said(cx);
+        assert!(
+            tree.contains("\"1 route \u{b7} 1 file not read \u{b7} routes/*.php\""),
+            "{tree}"
+        );
+    }
+
+    fn views(names: &[&str]) -> Value {
+        let views: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|name| (format!("{name}.blade.php"), Value::String(String::new())))
+            .collect();
+        json!({
+            "artisan": "",
+            "routes": { "web.php": route_source("web") },
+            "resources": { "views": views },
+        })
+    }
+
+    const TWO_VIEWS: Caps = Caps { views: 2, ..CAPS };
+
+    #[gpui::test]
+    async fn test_views_past_the_cap_are_said_on_their_tab(cx: &mut TestAppContext) {
+        let disabled = json!({ "laravel": { "enabled": false } });
+        let env = setup_with(cx, disabled, false, views(&["a", "b"])).await;
+        let (project, workspace, wiring, cx) = limited(&env, TWO_VIEWS, |_| {}, cx).await;
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        let show = |tab, cx: &mut gpui::VisualTestContext| {
+            panel.update(cx, |panel, cx| panel.set_tab(tab, cx));
+            said(cx)
+        };
+        use crate::LaravelPanelTab::{Routes, Views};
+
+        let tree = show(Views, cx);
+        assert!(
+            tree.contains("\"2 views \u{b7} resources/views\""),
+            "{tree}"
+        );
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+
+        // One that comes later.
+        add_file(&env, "resources/views/c.blade.php", "").await;
+        let cut = "\"2 views \u{b7} not all views read \u{b7} resources/views\"";
+        let tree = said(cx);
+        assert!(tree.contains(cut), "{tree}");
+        let footer = cx.debug_bounds("zenith-footer-warning").expect("a warning");
+        cx.simulate_mouse_move(footer.center(), None, gpui::Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        said(cx);
+        assert!(
+            cx.debug_bounds(
+                "zenith-tooltip-2 views \u{b7} resources/views \u{b7} not all views read. \
+                 Only the first 20,000 views of a folder are read."
+            )
+            .is_some()
+        );
+
+        let tree = show(Routes, cx);
+        assert!(tree.contains("\"1 route \u{b7} routes/*.php\""), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+
+        // Listed again with all of them still there, and then with one fewer.
+        show(Views, cx);
+        rescan(&wiring, &project, cx);
+        let tree = said(cx);
+        assert!(tree.contains(cut), "{tree}");
+        delete(&env, &project, "resources/views/c.blade.php", cx).await;
+        rescan(&wiring, &project, cx);
+        let tree = said(cx);
+        assert!(!tree.contains("not all views read"), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_views_left_out_by_the_listing_go_with_their_folder(cx: &mut TestAppContext) {
+        let disabled = json!({ "laravel": { "enabled": false } });
+        let env = setup_with(cx, disabled, false, views(&["a", "b", "c"])).await;
+        let (project, workspace, _, cx) = limited(&env, TWO_VIEWS, |_| {}, cx).await;
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        panel.update(cx, |panel, cx| {
+            panel.set_tab(crate::LaravelPanelTab::Views, cx)
+        });
+        let tree = said(cx);
+        assert!(tree.contains("not all views read"), "{tree}");
+
+        let id = project.read_with(cx, |project, cx| {
+            project.worktrees(cx).next().unwrap().read(cx).id()
+        });
+        project.update(cx, |project, cx| project.remove_worktree(id, cx));
+        let tree = said(cx);
+        assert!(!tree.contains("not all views read"), "{tree}");
+    }
+
+    /// Nothing is left to read then, so no file brings the news to the panel.
+    #[gpui::test]
+    async fn test_a_listing_that_only_clears_the_views_flag_is_published(cx: &mut TestAppContext) {
+        let disabled = json!({ "laravel": { "enabled": false } });
+        let env = setup_with(cx, disabled, false, views(&["a", "b", "c"])).await;
+        let (project, workspace, wiring, cx) = limited(&env, TWO_VIEWS, |_| {}, cx).await;
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        panel.update(cx, |panel, cx| {
+            panel.set_tab(crate::LaravelPanelTab::Views, cx)
+        });
+        for name in ["resources", "routes"] {
+            delete(&env, &project, name, cx).await;
+        }
+        assert!(said(cx).contains("not all views read"));
+        rescan(&wiring, &project, cx);
+        let tree = said(cx);
+        assert!(!tree.contains("not all views read"), "{tree}");
+    }
+
+    #[test]
+    fn test_a_file_below_what_became_a_file_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("admin");
+        std::fs::write(&file, "").unwrap();
+        assert!(is_there(&file));
+        assert!(!is_there(&file.join("x.php")));
+    }
+
+    /// The order of a listing decides which are skipped, not which are indexed.
+    #[test]
+    fn test_a_skipped_view_that_is_indexed_is_not_left_out() {
+        let mut index = LaravelIndex::new();
+        let view = PathBuf::from("/p/resources/views/z.blade.php");
+        index.index_view_path(Path::new("/p/resources/views"), &view);
+        assert!(!index.note_views_left_out(Path::new("/p"), vec![view]));
+        assert!(!index.listing().views_left_out);
     }
 }
