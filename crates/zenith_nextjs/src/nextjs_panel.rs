@@ -1469,6 +1469,7 @@ impl NextJsPanel {
             let named = [text.group.as_str(), text.slot.as_str()];
             (text.shown_url.clone(), named.join(" ").trim().to_string())
         };
+        let grouped = !group.is_empty();
         let runs_on = self.runs_on(ix).map(|(label, tone, icon, _)| {
             // Stays when a narrow panel clips the badges before it.
             div()
@@ -1518,14 +1519,14 @@ impl NextJsPanel {
             .tooltip(ZTooltip::text(tooltip))
             .child(chevron)
             .child(
-                // As wide as its text and never under a share of the row, plus what the badges
-                // leave.
+                // The name, the group and the badges. The share of the row this box never goes
+                // under is for all three, so a short name takes only its own width from the
+                // badges.
                 h_flex()
                     .flex_grow(1.)
                     .flex_shrink(1.)
                     .min_w(gpui::relative(0.35))
                     .overflow_hidden()
-                    .gap(px(6.))
                     .debug_selector(move || format!("zenith-nextjs-name-{ix}"))
                     .child(
                         div()
@@ -1540,44 +1541,49 @@ impl NextJsPanel {
                     )
                     .when(!group.is_empty(), |element| {
                         element.child(
-                            // Gives its room up long before the name does.
+                            // Only what is left over, so it goes before a badge or the name does.
+                            // The gap is inside, so that it goes too.
                             div()
+                                .flex_1()
                                 .min_w_0()
-                                .flex_shrink(1000.)
+                                .overflow_hidden()
                                 .debug_selector(move || format!("zenith-nextjs-group-{ix}"))
                                 .child(
-                                    Label::new(group)
-                                        .size(LabelSize::Custom(T::FS_PILL))
-                                        .color(muted())
-                                        .truncate(),
+                                    div().pl(px(6.)).child(
+                                        Label::new(group)
+                                            .size(LabelSize::Custom(T::FS_PILL))
+                                            .color(muted())
+                                            .truncate(),
+                                    ),
                                 ),
                         )
-                    }),
-            )
-            .child(
-                // A badge is whole or absent: what does not fit wraps to a second line, which
-                // the one-badge height hides. Laid out from the right, so the last ones stay
-                // longest; the row's label still says every badge.
-                h_flex()
-                    .flex_row_reverse()
-                    .flex_wrap()
-                    .content_start()
-                    .h(badge_height)
-                    // The badges give their room up long before the name does.
-                    .flex_shrink(1000.)
-                    .min_w_0()
-                    .overflow_hidden()
-                    // Takes back the row's gap: each badge brings its own.
-                    .ml(px(-6.))
-                    .debug_selector(move || format!("zenith-nextjs-badges-{ix}"))
-                    // The empty first item lets even the first badge wrap.
-                    .child(div().w_0().h(badge_height))
-                    .children(units.into_iter().rev().map(|unit| {
-                        h_flex().flex_none().children(
-                            unit.into_iter()
-                                .map(|badge| div().pl(px(6.)).child(badge_element(badge))),
-                        )
-                    })),
+                    })
+                    .child(
+                        // A badge is whole or absent: what does not fit wraps to a second line, which
+                        // the one-badge height hides. Laid out from the right, so the last ones stay
+                        // longest; the row's label still says every badge.
+                        h_flex()
+                            .flex_row_reverse()
+                            .flex_wrap()
+                            .content_start()
+                            .h(badge_height)
+                            // Without a group, the badges take the spare room to stay at the right.
+                            .when(!grouped, |element| element.flex_grow(1.))
+                            // The badges give their room up before the name does. A smaller number
+                            // takes enough from the name to cut it with an ellipsis.
+                            .flex_shrink(1_000_000_000.)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .debug_selector(move || format!("zenith-nextjs-badges-{ix}"))
+                            // The empty first item lets even the first badge wrap.
+                            .child(div().w_0().h(badge_height))
+                            .children(units.into_iter().rev().map(|unit| {
+                                h_flex().flex_none().children(
+                                    unit.into_iter()
+                                        .map(|badge| div().pl(px(6.)).child(badge_element(badge))),
+                                )
+                            })),
+                    ),
             )
             .children(
                 api.into_iter()
@@ -3172,7 +3178,10 @@ mod tests {
                 "at {width}: {loading} {error} {layout} {page}"
             );
             if width == 320. || width == 390. {
-                assert!(page && !loading, "at {width}: {loading} {page}");
+                assert!(page, "at {width}: PAGE is hidden");
+            }
+            if width == 320. {
+                assert!(!loading, "at {width}: LOADING has no room");
             }
             if width == 700. {
                 assert!(loading && error && layout && page, "a wide row shows all");
@@ -3947,6 +3956,415 @@ mod tests {
             draw_at(&fixture, width, cx);
             assert_eq!(names(cx), whole, "a name is cut at {width}");
         }
+    }
+
+    #[gpui::test]
+    async fn a_badge_is_hidden_only_when_it_does_not_fit_beside_the_name(cx: &mut TestAppContext) {
+        let server = ComponentBoundary::ServerComponent;
+        let client = ComponentBoundary::ClientComponent;
+        let pages = [
+            ("/blog", "/p/app/blog/page.tsx", server),
+            ("/blog/new", "/p/app/blog/new/page.tsx", server),
+            ("/blog/new/a", "/p/app/blog/new/a/page.tsx", server),
+            ("/cart", "/p/app/cart/page.tsx", client),
+            ("/cart/pay", "/p/app/cart/pay/page.tsx", client),
+            ("/cart/pay/a", "/p/app/cart/pay/a/page.tsx", client),
+        ];
+        let routes = pages.map(|(url, file, _)| page(url, file)).to_vec();
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            for (url, file, boundary) in pages {
+                set_entry(
+                    panel,
+                    file,
+                    crate::Indexed::App(page(url, file), Some(boundary)),
+                );
+            }
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        let depths = fixture.panel.read_with(cx, |panel, _| {
+            panel.rows.iter().map(|row| row.depth).collect::<Vec<_>>()
+        });
+        assert_eq!(depths, [0, 1, 2, 0, 1, 2]);
+        let bounds = |cx: &mut VisualTestContext, part: &str| {
+            let selector: &'static str =
+                Box::leak(format!("zenith-nextjs-{part}").into_boxed_str());
+            cx.debug_bounds(selector).expect(selector)
+        };
+        // With room for everything: the row width that each name and its badges need.
+        draw_at(&fixture, 900., cx);
+        let needed: Vec<(Pixels, Pixels)> = (0..pages.len())
+            .map(|ix| {
+                let row = bounds(cx, &format!("row-{ix}"));
+                let name = bounds(cx, &format!("url-{ix}"));
+                let page = bounds(cx, &format!("badge-{ix}-PAGE"));
+                let runs_on = bounds(cx, &format!("runs-on-{ix}"));
+                let gap = runs_on.left() - page.right();
+                let needed = name.right() - row.left() + gap + (row.right() - page.left());
+                (needed, name.size.width)
+            })
+            .collect();
+        for (needed, _) in &needed {
+            assert!(
+                *needed < px(480.),
+                "the widths below never reach {needed:?}"
+            );
+        }
+        let mut wrong = Vec::new();
+        for width in (240..=480).step_by(2) {
+            let width = width as f32;
+            draw_at(&fixture, width, cx);
+            for (ix, (needed, natural)) in needed.iter().enumerate() {
+                let row = bounds(cx, &format!("row-{ix}")).size.width;
+                let name = bounds(cx, &format!("url-{ix}")).size.width;
+                let shown = badge_shown(cx, ix, "PAGE", width);
+                // A pixel for rounding.
+                if row >= *needed + px(1.) && (!shown || name < *natural) {
+                    wrong.push(format!(
+                        "row {ix} at {width}: PAGE {shown}, name {name:?}/{natural:?}, \
+                         row {row:?} needs {needed:?}"
+                    ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} hidden with room: {wrong:#?}",
+            wrong.len()
+        );
+    }
+
+    #[gpui::test]
+    async fn a_long_name_keeps_its_share_of_a_deep_row(cx: &mut TestAppContext) {
+        let mut url = String::new();
+        let routes: Vec<_> = (0..7)
+            .map(|_| {
+                url.push_str("/organisation");
+                page(&url, &format!("/p/app{url}/page.tsx"))
+            })
+            .collect();
+        let deepest = routes[6].clone();
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let boundary = Some(ComponentBoundary::ServerComponent);
+            panel.index.write().unwrap().set(
+                deepest.file_path.clone(),
+                crate::Indexed::App(deepest, boundary),
+            );
+            panel.index_changed(cx);
+        });
+        draw_at(&fixture, 240., cx);
+        let row = cx.debug_bounds("zenith-nextjs-row-6").expect("row");
+        let name = cx.debug_bounds("zenith-nextjs-url-6").expect("url");
+        // The row without its sides' padding: 6 px around it, 8 px and a 16 px step per level.
+        let content = row.size.width - px(12. + 8. + 16. * 6. + 10.);
+        assert!(
+            name.size.width >= content * 0.35 - px(1.),
+            "{name:?} of {content:?}"
+        );
+    }
+
+    /// Where a name and the badges beside it start and end in a row with room for everything.
+    /// A group is not counted: it gives up all its room.
+    fn room_needed(cx: &mut VisualTestContext, ix: usize, first_badge: &str) -> Pixels {
+        let bounds = |cx: &mut VisualTestContext, part: String| {
+            let selector: &'static str = Box::leak(part.into_boxed_str());
+            cx.debug_bounds(selector).expect(selector)
+        };
+        let row = bounds(cx, format!("zenith-nextjs-row-{ix}"));
+        let url = bounds(cx, format!("zenith-nextjs-url-{ix}"));
+        let badge = bounds(cx, format!("zenith-nextjs-badge-{ix}-{first_badge}"));
+        // Each badge brings the 6 px gap before it.
+        url.right() - row.left() + px(6.) + (row.right() - badge.left())
+    }
+
+    #[gpui::test]
+    async fn every_badge_of_a_short_row_shows_when_it_fits(cx: &mut TestAppContext) {
+        let beside = |kind: AppRouterKind, file: &str| route("/", kind, file, &[]);
+        let routes = vec![
+            page("/", "/p/app/page.tsx"),
+            beside(AppRouterKind::Loading, "/p/app/loading.tsx"),
+            beside(AppRouterKind::Error, "/p/app/error.tsx"),
+            beside(AppRouterKind::Layout, "/p/app/layout.tsx"),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let boundary = Some(ComponentBoundary::ServerComponent);
+            let file = "/p/app/page.tsx";
+            set_entry(panel, file, crate::Indexed::App(page("/", file), boundary));
+            panel.index_changed(cx);
+        });
+        for width in [390., 700.] {
+            draw_at(&fixture, width, cx);
+            for label in ["LOADING", "ERROR", "LAYOUT", "PAGE"] {
+                assert!(badge_shown(cx, 0, label, width), "{label} at {width}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn badges_stay_at_the_right_edge(cx: &mut TestAppContext) {
+        let routes = vec![
+            page("/about", "/p/app/about/page.tsx"),
+            page("/blog", "/p/app/(marketing)/blog/page.tsx"),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        for width in [240., 480., 900.] {
+            draw_at(&fixture, width, cx);
+            for (row, badge) in [
+                ("zenith-nextjs-row-0", "zenith-nextjs-badge-0-PAGE"),
+                ("zenith-nextjs-row-1", "zenith-nextjs-badge-1-PAGE"),
+            ] {
+                let row = cx.debug_bounds(row).expect(row);
+                let badge = cx.debug_bounds(badge).expect(badge);
+                // 6 px around the row and 10 px inside it.
+                let off = (row.right() - px(16.) - badge.right()).abs();
+                assert!(off <= px(1.), "{badge:?} in {row:?} at {width}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_route_group_gives_way_before_a_badge(cx: &mut TestAppContext) {
+        let page_file = "/p/app/(marketing)/about/page.tsx";
+        let routes = vec![
+            page("/about", page_file),
+            route(
+                "/api/users",
+                AppRouterKind::RouteHandler,
+                "/p/app/(admin)/api/users/route.ts",
+                &["GET", "POST"],
+            ),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let boundary = Some(ComponentBoundary::ServerComponent);
+            let route = page("/about", page_file);
+            set_entry(panel, page_file, crate::Indexed::App(route, boundary));
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        draw_at(&fixture, 900., cx);
+        let rows = [(0, "PAGE"), (1, "GET")].map(|(ix, badge)| {
+            let selector: &'static str =
+                Box::leak(format!("zenith-nextjs-group-{ix}").into_boxed_str());
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+            let needed = room_needed(cx, ix, badge);
+            assert!(needed < px(480.), "the widths below never reach {needed:?}");
+            (ix, badge, needed)
+        });
+        let mut wrong = Vec::new();
+        for width in (220..=480).step_by(2) {
+            let width = width as f32;
+            draw_at(&fixture, width, cx);
+            for (ix, badge, needed) in rows {
+                let selector: &'static str =
+                    Box::leak(format!("zenith-nextjs-row-{ix}").into_boxed_str());
+                let row = cx.debug_bounds(selector).expect("row");
+                if ix == 1 {
+                    let api = cx.debug_bounds("zenith-nextjs-badge-1-API").expect("API");
+                    assert!(api.right() <= row.right(), "API cut at {width}");
+                }
+                // A pixel for rounding.
+                if row.size.width >= needed + px(1.) && !badge_shown(cx, ix, badge, width) {
+                    wrong.push(format!("{badge} at {width}, needs {needed:?}"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} hidden with room: {wrong:?}",
+            wrong.len()
+        );
+    }
+
+    #[gpui::test]
+    async fn a_url_keeps_a_quarter_of_the_row_beside_method_badges(cx: &mut TestAppContext) {
+        let handler = |url: &str, file: &str, methods: &[&str]| {
+            route(url, AppRouterKind::RouteHandler, file, methods)
+        };
+        let routes = vec![
+            handler(
+                "/api/organisations/orders",
+                "/p/app/api/organisations/orders/route.ts",
+                &["GET", "POST", "PUT", "PATCH", "DELETE"],
+            ),
+            handler(
+                "/api/x",
+                "/p/app/api/x/route.ts",
+                &["GET", "PUT", "PATCH", "DELETE"],
+            ),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        draw_at(&fixture, 900., cx);
+        let natural = ["zenith-nextjs-url-0", "zenith-nextjs-url-1"]
+            .map(|url| cx.debug_bounds(url).expect(url).size.width);
+        for width in (240..=480).step_by(8) {
+            draw_at(&fixture, width as f32, cx);
+            for (ix, natural) in natural.iter().enumerate() {
+                let row: &'static str =
+                    Box::leak(format!("zenith-nextjs-row-{ix}").into_boxed_str());
+                let url: &'static str =
+                    Box::leak(format!("zenith-nextjs-url-{ix}").into_boxed_str());
+                let row = cx.debug_bounds(row).expect(row).size.width;
+                let url = cx.debug_bounds(url).expect(url).size.width;
+                assert!(
+                    url >= (*natural).min(row * 0.25),
+                    "row {ix} at {width}: {url:?} of {natural:?}, row {row:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn one_badge_leaves_a_long_url_most_of_a_wide_row(cx: &mut TestAppContext) {
+        let url = format!("/{}", "organisation".repeat(6));
+        let routes = vec![page(&url, "/p/app/long/page.tsx")];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        draw_at(&fixture, 480., cx);
+        let name = cx.debug_bounds("zenith-nextjs-url-0").expect("url");
+        assert!(name.size.width > px(300.), "{name:?}");
+    }
+
+    /// The test text system, keeping every line it is asked to lay out: what is painted.
+    struct Painted {
+        inner: gpui::NoopTextSystem,
+        lines: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl gpui::PlatformTextSystem for Painted {
+        fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+            self.inner.add_fonts(fonts)
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            self.inner.all_font_names()
+        }
+        fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
+            self.inner.font_id(font)
+        }
+        fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics {
+            self.inner.font_metrics(font)
+        }
+        fn typographic_bounds(
+            &self,
+            font: gpui::FontId,
+            glyph: gpui::GlyphId,
+        ) -> gpui::Result<gpui::Bounds<f32>> {
+            self.inner.typographic_bounds(font, glyph)
+        }
+        fn advance(
+            &self,
+            font: gpui::FontId,
+            glyph: gpui::GlyphId,
+        ) -> gpui::Result<gpui::Size<f32>> {
+            self.inner.advance(font, glyph)
+        }
+        fn glyph_for_char(&self, font: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+            self.inner.glyph_for_char(font, ch)
+        }
+        fn glyph_raster_bounds(
+            &self,
+            params: &gpui::RenderGlyphParams,
+        ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+            self.inner.glyph_raster_bounds(params)
+        }
+        fn rasterize_glyph(
+            &self,
+            params: &gpui::RenderGlyphParams,
+            bounds: gpui::Bounds<gpui::DevicePixels>,
+        ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+            self.inner.rasterize_glyph(params, bounds)
+        }
+        fn layout_line(
+            &self,
+            text: &str,
+            font_size: Pixels,
+            runs: &[gpui::FontRun],
+        ) -> gpui::LineLayout {
+            self.lines.lock().unwrap().push(text.to_string());
+            self.inner.layout_line(text, font_size, runs)
+        }
+        fn recommended_rendering_mode(
+            &self,
+            font: gpui::FontId,
+            font_size: Pixels,
+        ) -> gpui::TextRenderingMode {
+            self.inner.recommended_rendering_mode(font, font_size)
+        }
+    }
+
+    /// A name a few hundredths of a pixel short of its width is drawn with an ellipsis, which
+    /// bounds rounded to device pixels cannot show. So this reads the drawn text.
+    #[test]
+    fn a_short_name_is_not_cut_while_the_badges_shrink() {
+        let painted = Arc::new(Painted {
+            inner: gpui::NoopTextSystem::new(),
+            lines: Default::default(),
+        });
+        let mut cx = gpui::HeadlessAppContext::new(painted.clone());
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        // Names of 5 and 10 characters, whose widths are near whole numbers.
+        let urls = ["/shop", "/blog", "/cart", "/api/users"];
+        let mut routes = Vec::new();
+        for url in urls {
+            for (kind, file) in [
+                (AppRouterKind::Page, "page"),
+                (AppRouterKind::Loading, "loading"),
+                (AppRouterKind::Error, "error"),
+                (AppRouterKind::Layout, "layout"),
+            ] {
+                routes.push(route(url, kind, &format!("/p/app{url}/{file}.tsx"), &[]));
+            }
+        }
+        let index = index_with(routes);
+        let mut cut = Vec::new();
+        for width in 200..=500 {
+            let index = index.clone();
+            let window = cx
+                .open_window(gpui::size(px(width as f32), px(600.)), |_, cx| {
+                    cx.new(|cx| NextJsPanel::new(WeakEntity::new_invalid(), index, cx))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.remove_window();
+            })
+            .unwrap();
+            let lines = std::mem::take(&mut *painted.lines.lock().unwrap());
+            for url in urls {
+                assert!(
+                    lines.iter().any(|line| line == url),
+                    "{url} not drawn at {width}"
+                );
+            }
+            cut.extend(
+                lines
+                    .into_iter()
+                    .filter(|line| line.starts_with('/') && line.contains('…'))
+                    .map(|line| (width, line)),
+            );
+        }
+        assert!(cut.is_empty(), "{} cut names: {cut:?}", cut.len());
     }
 
     #[gpui::test]
