@@ -4,7 +4,7 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Pushed up to `2724d01dcb`; the commits after it are local and wait for the owner's word. Look at the list under "To see in the installed build", then go on with the task list.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Pushed up to `0c580acc11`; the commits after it are local and wait for the owner's word. Look at the list under "To see in the installed build", then go on with the task list.
 
 ### Start With
 
@@ -20,14 +20,14 @@ The only brief. The one before it, with the measurements and history of the offi
 ### Done at home, 2027-01-01
 
 - Production build 53034796812 (`b3a4fc6319`) is in `/Applications` as `0.0.0-dev.gb3a4fc6`, hash and signature checked; the app before it is in `target/app-backup-2027-01-01/`. Looked at, see below. `target/debug` was deleted again.
-- Production build 53140447543 (`2724d01dcb`, with the badge fix) was started: download, check hash and signature, install on the owner's yes.
-- Four fixes after it, local only (owner's yes): `b9c61a3f3f` Laravel says what it leaves out (limits, files that cannot be opened, no false "No API routes"); the commit after it, WordPress nested folders with `.gitignore` and folders that left WordPress. Opus: two rounds each, the last without MUST or SHOULD. Gates rc=0: Laravel 175, WordPress 178 tests, clippy, fmt, `cargo check -p zenith`; every new part has a red proof. Not seen in a running app.
+- Production build 53140447543 (`2724d01dcb`, with the badge fix) is in `/Applications` as `0.0.0-dev.g2724d01`, hash and signature checked; the app before it is in `target/app-backup-2027-01-01-b3a4fc6/`. Badge fix seen in it at four more widths, narrow to wide, dark: PAGE stays on `/about` and `/blog`, all badges at the right edge. A handler's methods go together by design when they do not all fit.
+- Four fixes after it, pushed, in no build: `b9c61a3f3f` Laravel says what it leaves out (limits, files that cannot be opened, no false "No API routes"); the commit after it, WordPress nested folders with `.gitignore` and folders that left WordPress. Opus: two rounds each, the last without MUST or SHOULD. Gates rc=0: Laravel 175, WordPress 178 tests, clippy, fmt, `cargo check -p zenith`; every new part has a red proof. Not seen in a running app.
 - Agents must not use the LSP tool: rust-analyzer filled `target/debug` with 7 GiB and stopped the builds at 24 GiB free.
 - PAGE badge fix: pushed, in that build. Name, group label and badges share the box with the 35 % floor; the badges' `flex_shrink` is 1e9, because 1000 cuts `/shop` with an ellipsis. Opus: one round, no MUST; its one SHOULD (a test for the right edge) is added and fails without the fix. Gates rc=0: Next.js 148 tests, clippy, fmt; `cargo check -p zenith` ran before that last test was added.
 
 ### To see in the installed build
 
-The badge fix needs the next build: a Next.js panel from about 220 to 480 px wide, `/about` and `/blog` keep PAGE, no ellipsis on short names.
+The four Laravel and WordPress fixes need the next build.
 
 Seen in build `f83fefd` on 2027-01-01, dark only, all right: Next.js narrow and wide, unread file with the warning footer, empty card; WordPress narrow and wide, `wp-big` says "Limit reached"; Laravel at about 268 px with `/about` from `Route::view`.
 
