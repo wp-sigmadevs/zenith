@@ -4,7 +4,7 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Pushed up to `b3a4fc6319`; the commits after it are local and wait for the owner's word. Look at the list under "To see in the installed build", then go on with the task list.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Pushed up to `2724d01dcb`; the commits after it are local and wait for the owner's word. Look at the list under "To see in the installed build", then go on with the task list.
 
 ### Start With
 
@@ -20,7 +20,10 @@ The only brief. The one before it, with the measurements and history of the offi
 ### Done at home, 2027-01-01
 
 - Production build 53034796812 (`b3a4fc6319`) is in `/Applications` as `0.0.0-dev.gb3a4fc6`, hash and signature checked; the app before it is in `target/app-backup-2027-01-01/`. Looked at, see below. `target/debug` was deleted again.
-- PAGE badge fix: committed locally, not pushed, in no build. Name, group label and badges share the box with the 35 % floor; the badges' `flex_shrink` is 1e9, because 1000 cuts `/shop` with an ellipsis. Opus: one round, no MUST; its one SHOULD (a test for the right edge) is added and fails without the fix. Gates rc=0: Next.js 148 tests, clippy, fmt; `cargo check -p zenith` ran before that last test was added.
+- Production build 53140447543 (`2724d01dcb`, with the badge fix) was started: download, check hash and signature, install on the owner's yes.
+- Four fixes after it, local only (owner's yes): `b9c61a3f3f` Laravel says what it leaves out (limits, files that cannot be opened, no false "No API routes"); the commit after it, WordPress nested folders with `.gitignore` and folders that left WordPress. Opus: two rounds each, the last without MUST or SHOULD. Gates rc=0: Laravel 175, WordPress 178 tests, clippy, fmt, `cargo check -p zenith`; every new part has a red proof. Not seen in a running app.
+- Agents must not use the LSP tool: rust-analyzer filled `target/debug` with 7 GiB and stopped the builds at 24 GiB free.
+- PAGE badge fix: pushed, in that build. Name, group label and badges share the box with the 35 % floor; the badges' `flex_shrink` is 1e9, because 1000 cuts `/shop` with an ellipsis. Opus: one round, no MUST; its one SHOULD (a test for the right edge) is added and fails without the fix. Gates rc=0: Next.js 148 tests, clippy, fmt; `cargo check -p zenith` ran before that last test was added.
 
 ### To see in the installed build
 
@@ -48,9 +51,9 @@ Not seen yet: tooltips, "Move to" in Laravel and Next.js (menus do not open in b
 
 ### Left open
 
-- WordPress (older): with both nested folders open, adding the inner one to the outer `.gitignore` drops its hooks until a re-index (`on_entries_changed` asks no other folder); after a parent folder left WordPress, saving a file of a closed theme below it brings its hooks back.
+- WordPress (older): a git-ignored file that `file_scan_inclusions` includes is indexed by the first scan but dropped when it is saved; if the outer folder ignores a theme first and the theme leaves WordPress afterwards, its hooks stay until one of the two closes.
 - Next.js, large projects only: "not all files read" can stay while a file with cut actions is remembered (`roots_to_relist`); a re-scan shows the ok mark until the cut file is read again (`set_left_out`), and past 20,000 files in a folder the actions note can go for good; saves during a relist queue extra listings (`setup.rs` ~633, use Laravel's `unlisted` filter); a batch that ends after the last app or the folder went can leave an old warning (`next_batch`).
-- Laravel (older): routes past 5,000 per file or 100,000 in all, views past 20,000 and files that cannot be opened are not said; "No API routes" also when `api.php` was not read; `Route::resource('a.a')` keeps a parameter that Laravel drops.
+- Laravel: "not all views read" stays after the extra views are deleted, until Refresh; a file fixed by `chmod` alone stays "not read" until it is saved. Older: a `bootstrap/app.php` that cannot be opened lists API routes without `/api`; with nested Laravel folders the files of the inner one can be missed; `Route::resource('a.a')` keeps a parameter that Laravel drops.
 - Next.js, older, found by reading only: in a very deep route (six levels at 240 px) SERVER or CLIENT loses about 8 px at the right, because a long name keeps 35 % of the row. Both cannot hold there: the owner decides.
 - Screen readers get the short footer texts, not the explanations. Tooltips can cut an escape in the middle (looks only).
 - `cargo fmt --check -p workspace` fails at `workspace.rs:10306` (older).
