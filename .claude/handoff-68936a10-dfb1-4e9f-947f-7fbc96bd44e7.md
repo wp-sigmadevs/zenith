@@ -19,7 +19,7 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Done at home, 2027-01-01
 
-- Production build 53034796812 (`b3a4fc6319`) is in `/Applications` as `0.0.0-dev.gb3a4fc6`, hash and signature checked; the app before it is in `target/app-backup-2027-01-01/`. Not looked at yet.
+- Production build 53034796812 (`b3a4fc6319`) is in `/Applications` as `0.0.0-dev.gb3a4fc6`, hash and signature checked; the app before it is in `target/app-backup-2027-01-01/`. Looked at, see below. `target/debug` was deleted again.
 - PAGE badge fix: committed locally, not pushed, in no build. Name, group label and badges share the box with the 35 % floor; the badges' `flex_shrink` is 1e9, because 1000 cuts `/shop` with an ellipsis. Opus: one round, no MUST; its one SHOULD (a test for the right edge) is added and fails without the fix. Gates rc=0: Next.js 148 tests, clippy, fmt; `cargo check -p zenith` ran before that last test was added.
 
 ### To see in the installed build
@@ -28,7 +28,9 @@ The badge fix needs the next build: a Next.js panel from about 220 to 480 px wid
 
 Seen in build `f83fefd` on 2027-01-01, dark only, all right: Next.js narrow and wide, unread file with the warning footer, empty card; WordPress narrow and wide, `wp-big` says "Limit reached"; Laravel at about 268 px with `/about` from `Route::view`.
 
-Not seen yet: tab names in the bottom dock, badges on selected rows, Laravel's ACTION cut at its start, Laravel files over 1 MiB, tooltips, the light theme, "Move to" in Laravel and Next.js (menus do not open in background control), the centred WordPress empty card (`wp-empty` lists 18 core hooks now), VoiceOver.
+Seen in build `b3a4fc6` on 2027-01-01, all right: the tab names WordPress, Laravel and Next.js in the bottom dock; badges on selected Next.js rows, dark and light; the three panels in the light theme, left and bottom; Laravel's ACTION cut at its start; a route file over 1 MiB ("2 routes · 1 file not read", sample `laravel-big`).
+
+Not seen yet: tooltips, "Move to" in Laravel and Next.js (menus do not open in background control), the centred WordPress empty card (`wp-empty` lists 18 core hooks now), VoiceOver.
 
 ### Second batch, 2026-12-31 night (owner's yes)
 
