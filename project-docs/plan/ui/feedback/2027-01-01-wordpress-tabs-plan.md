@@ -93,7 +93,7 @@ All of this is within the same file. Anything else becomes `{…}`.
 | What | Limit |
 |---|---|
 | Routes plus asset calls per file | 10,000 |
-| Tokens per file | 500,000 |
+| Tokens per file | 500,000, checked while reading, not after |
 | Text kept per file | 1 MiB |
 | Bytes per shown value | 500 |
 | Steps to find values, per file | 100,000, at most 4 levels deep |
@@ -201,7 +201,7 @@ Gate per chunk, on GitHub: tests and clippy for `zenith_wordpress` (C1 also `zen
 | # | Input, action | Expected | Red when |
 |---|---|---|---|
 | L1 | 30 constants, each twice the next (C2) | ends within 3 s, `{…}` | step limit |
-| L2 | 2 MiB of `register_rest_route(` (C2) | ends within 3 s, "not all routes read" | token limit |
+| L2 | `register_rest_route(` and then 2 MiB of `(` (C2) | ends within 3 s, "not all routes read" | token limit |
 | L3 | 10,000 calls with one 500-byte constant (C2) | at most 1 MiB kept | text limit |
 | I1 | change `/orders` to `/carts`, save; then delete the file (C2) | one row `/carts`; then none | replace; remove |
 | I2 | remove the `add_action` in `Plugin.php` of E3, save (C4) | the badge goes; `Assets.php` is not read again | link made at publish |
