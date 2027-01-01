@@ -28,7 +28,8 @@ The only brief. The one before it, with the measurements and history of the offi
 ### WordPress tabs REST, Blocks, Enqueue (WP-C), from 2027-01-01 night
 - Plan, approved with five yes: `project-docs/plan/ui/feedback/2027-01-01-wordpress-tabs-plan.md`. Seven code commits (C1 to C7), then docs (C8). Sonnet builds, Opus reviews, at most 3 rounds, local commits only.
 - Done: C1 `64d91733d6` (tokenizer shared), C2 `005b56f336` (REST reader, 228 WordPress tests). Nothing shows in the panel before C5.
-- C3 (`block.json`) was being built when this was written: uncommitted work in `crates/zenith_wordpress/` is C3, not reviewed. Logs, frozen copies and red proofs: `target/zc-logs/wp-tabs/`.
+- C3 (`block.json`): built but not finished or reviewed, uncommitted in `crates/zenith_wordpress/`, same files in `target/zc-logs/wp-tabs/c3-stop/`. The builder was stopped for a shutdown on 2027-01-02 at 02:05, without a report. Its break-on-purpose run stopped at case 18 (under 30 GiB free) and restored the sources (`c3-red.txt`). One test run of its hook failed, most likely because it met a broken file: run the whole crate again first. Then the rest of the proofs, Opus review, gates, commit.
+- Disk: 26 GiB free. rust-analyzer came back (child of Claude Code) and wrote 7.2 GiB in `target/debug/incremental`; a video render of the owner also fills the swap. Ask the owner before deleting `target/debug`.
 - Then C4 (scripts and styles; measure 10,000 entries under 50 ms), C5 tab row and REST list, C6, C7.
 - C5: every text through `visible_text`; an empty `permission_callback` has the warning too, so check its words.
 
