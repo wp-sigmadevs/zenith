@@ -25,6 +25,13 @@ The only brief. The one before it, with the measurements and history of the offi
 - Agents must not use the LSP tool: rust-analyzer filled `target/debug` with 7 GiB and stopped the builds at 24 GiB free.
 - PAGE badge fix: pushed, in that build. Name, group label and badges share the box with the 35 % floor; the badges' `flex_shrink` is 1e9, because 1000 cuts `/shop` with an ellipsis. Opus: one round, no MUST; its one SHOULD (a test for the right edge) is added and fails without the fix. Gates rc=0: Next.js 148 tests, clippy, fmt; `cargo check -p zenith` ran before that last test was added.
 
+### WordPress tabs REST, Blocks, Enqueue (WP-C), from 2027-01-01 night
+- Plan, approved with five yes: `project-docs/plan/ui/feedback/2027-01-01-wordpress-tabs-plan.md`. Seven code commits (C1 to C7), then docs (C8). Sonnet builds, Opus reviews, at most 3 rounds, local commits only.
+- Done: C1 `64d91733d6` (tokenizer shared), C2 `005b56f336` (REST reader, 228 WordPress tests). Nothing shows in the panel before C5.
+- C3 (`block.json`) was being built when this was written: uncommitted work in `crates/zenith_wordpress/` is C3, not reviewed. Logs, frozen copies and red proofs: `target/zc-logs/wp-tabs/`.
+- Then C4 (scripts and styles; measure 10,000 entries under 50 ms), C5 tab row and REST list, C6, C7.
+- C5: every text through `visible_text`; an empty `permission_callback` has the warning too, so check its words.
+
 ### To see in the installed build
 
 The four Laravel and WordPress fixes need the next build.
